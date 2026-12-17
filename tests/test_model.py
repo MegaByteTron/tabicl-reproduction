@@ -1,9 +1,15 @@
+from typing import TypedDict
 from unittest.mock import patch
 
 import pytest
 import torch
 
-from tabicl_reproduction.model.model import NanoTabICLv2, QASSMax
+from tabicl_reproduction.model.model import (
+    InducedTransformerBlock,
+    NanoTabICLv2,
+    QASSMax,
+    TransformerBlock,
+)
 
 
 def test_tensor_operations() -> None:
@@ -43,7 +49,19 @@ def test_outliers_are_clipped(model) -> None:
     assert torch.allclose(out, predict(model, x_other, y))
 
 
-MODEL_SIZES = {
+class ModelSizes(TypedDict):
+    embed_dim: int
+    col_num_blocks: int
+    row_num_blocks: int
+    icl_num_blocks: int
+    col_nhead: int
+    row_nhead: int
+    icl_nhead: int
+    n_cls_cols: int
+    n_cls_rows: int
+
+
+MODEL_SIZES: ModelSizes = {
     "embed_dim": 8,
     "col_num_blocks": 1,
     "row_num_blocks": 1,
@@ -87,6 +105,7 @@ def test_target_conditioning_stages(enabled, max_classes):
     model.x_embed.register_forward_hook(capture("features"))
     model.row_ln.register_forward_hook(capture("rows"))
     column = model.col_blocks[0]
+    assert isinstance(column, InducedTransformerBlock)
     with (
         patch.object(column, "col_attn", wraps=column.col_attn) as col_attn,
         patch.object(
@@ -123,9 +142,12 @@ def test_target_conditioning_stages(enabled, max_classes):
         assert weight.grad is not None and weight.grad.abs().sum() > 0
 
     for block in (column.tfm1, *model.icl_blocks):
+        assert isinstance(block, TransformerBlock)
         layer = block.ssmax_layer
         assert isinstance(layer, QASSMax)
         assert layer.base_mlp[-1].weight.grad is not None
         assert layer.query_mlp[-1].weight.grad is not None
     assert column.tfm2.ssmax_layer is None
-    assert model.row_blocks[0].ssmax_layer is None
+    row = model.row_blocks[0]
+    assert isinstance(row, TransformerBlock)
+    assert row.ssmax_layer is None
