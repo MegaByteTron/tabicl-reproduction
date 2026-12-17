@@ -72,6 +72,43 @@ Every preset has the same remaining defaults (`max_classes=10`,
 with `model.<key>=...`, for example `model.embed_dim=32`. `max_classes` also
 sets the prior's and the evaluator's class limit.
 
+#### MS2 target-aware embedding ablation
+
+`model.target_aware_embedding=true` is the default for `paper`, `small`, and
+`tiny`. Set it to `false` to skip adding training targets to the feature
+embeddings before column attention. The ICL stage still receives training
+targets, and QASSMax remains enabled in its existing attention blocks.
+
+```bash
+# Inspect the ablation configuration
+uv run python scripts/train.py model=small model.target_aware_embedding=false --cfg job
+
+# Train the ablation
+uv run python scripts/train.py model=small model.target_aware_embedding=false hydra.run.dir=outputs/ms2-no-target
+
+# Evaluate its final weights
+uv run python scripts/evaluate.py model=small model.target_aware_embedding=false checkpoint=outputs/ms2-no-target weights=model
+```
+
+The setting is saved in `.hydra/config.yaml` and in `last.pt`, `best.pt`, and
+`model.pt`. Use the same setting when resuming or evaluating. Checkpoint loading
+rejects mismatches. Legacy MS1 configs and checkpoints with no variant field
+use `true`. The scoring command reads the setting from the saved Hydra config.
+
+The Figure 10 caption defines the ablation reference as TabICLv2 with QASSMax
+disabled and four heads each in the column and ICL transformers, down from
+eight in the standard model.
+[TabICLv2, Section 7 and Figure 10](https://arxiv.org/html/2602.11139v1#S7)
+
+MS2 retains QASSMax and later ICL target conditioning in both the full
+(`true`) and `no_target_embedding` (`false`) variants. The only change within
+a matched pair is early target injection, so the comparison measures its
+contribution with QASSMax enabled. This differs from Figure 10's reference
+architecture even with the `small` preset shown above, whose four column and
+four ICL heads match the caption's counts. The `paper` preset uses eight heads
+in each of those stages, and `tiny` uses two. Both variants use the same head
+counts for a given preset.
+
 ### `optimizer=` (default `adamw_sf`)
 
 | Preset | What it is | Defaults |
@@ -145,8 +182,8 @@ Everything goes to one folder per run, `outputs/<date>/<time>/` (or `out_dir`):
 | File | When | Contents |
 |---|---|---|
 | `last.pt` | After every epoch, every `checkpoint_every_min` minutes, and on a stop | Full trainer state, used to resume. Overwritten each time. |
-| `best.pt` | After an epoch whose `monitor` value is the best so far | Model weights only. Needs an evaluator. |
-| `model.pt` | When training finishes, and on a stop | Model weights only (the latest ones). |
+| `best.pt` | After an epoch whose `monitor` value is the best so far | Model weights and checkpoint metadata. Needs an evaluator. |
+| `model.pt` | When training finishes, and on a stop | Latest model weights and checkpoint metadata. |
 | `metrics.jsonl` | Every `log_every` steps, at each epoch end, and on a stop | One JSON row per log call. |
 | `eval_datasets.jsonl` | After every evaluation | One row per dataset (accuracy, balanced accuracy, log loss, ROC AUC, ECE, time). |
 | `run.json` | Written at the start, updated at the end | Commit, seed, device, hostname, `resumed_from`, and `end_time`, `status`, `step`, `epoch`, `signal`. |

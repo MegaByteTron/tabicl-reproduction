@@ -1,4 +1,6 @@
 import math
+from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 import schedulefree
@@ -9,6 +11,27 @@ from tabicl_reproduction.training import Trainer
 from tabicl_reproduction.training.optim import constant_schedule
 
 from .conftest import tiny_model
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_test_targets_only_reach_the_loss(make_trainer, make_sample, enabled):
+    trainer = make_trainer(target_aware_embedding=enabled, accum_steps=3)
+    sample = make_sample()
+    changed = replace(sample, y_test=(sample.y_test + 1) % 3)
+    model_hook = Mock(return_value=None)
+    loss_hook = Mock(return_value=None)
+    trainer.model.register_forward_hook(model_hook)
+    trainer.criterion.register_forward_pre_hook(loss_hook)
+
+    trainer.train_step(sample)
+    trainer.train_step(changed)
+
+    first, second = [call.args for call in model_hook.call_args_list]
+    for _, (_, y), _ in (first, second):
+        torch.testing.assert_close(y, sample.y_train[None])
+    torch.testing.assert_close(first[2], second[2])
+    for call, table in zip(loss_hook.call_args_list, (sample, changed), strict=True):
+        torch.testing.assert_close(call.args[1][1], table.y_test)
 
 
 def test_update_every_accum_steps(make_trainer, make_sample):

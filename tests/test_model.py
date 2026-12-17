@@ -1,4 +1,9 @@
+from unittest.mock import patch
+
+import pytest
 import torch
+
+from tabicl_reproduction.model.model import NanoTabICLv2, QASSMax
 
 
 def test_tensor_operations() -> None:
@@ -36,3 +41,91 @@ def test_outliers_are_clipped(model) -> None:
     out = predict(model, x, y)
     assert torch.isfinite(out).all()
     assert torch.allclose(out, predict(model, x_other, y))
+
+
+MODEL_SIZES = {
+    "embed_dim": 8,
+    "col_num_blocks": 1,
+    "row_num_blocks": 1,
+    "icl_num_blocks": 2,
+    "col_nhead": 2,
+    "row_nhead": 2,
+    "icl_nhead": 2,
+    "n_cls_cols": 2,
+    "n_cls_rows": 4,
+}
+
+
+def test_target_aware_embedding_defaults_to_true():
+    torch.manual_seed(7)
+    default = NanoTabICLv2(3, 3, **MODEL_SIZES)
+    torch.manual_seed(7)
+    explicit = NanoTabICLv2(3, 3, **MODEL_SIZES, target_aware_embedding=True)
+    x = torch.randn(1, 7, 3)
+    y = torch.tensor([[0, 1, 2, 0]])
+    assert default.target_aware_embedding is True
+    torch.testing.assert_close(predict(default, x, y), predict(explicit, x, y))
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("max_classes", [3, 0], ids=["classification", "regression"])
+def test_target_conditioning_stages(enabled, max_classes):
+    model = NanoTabICLv2(max_classes, 3, **MODEL_SIZES, target_aware_embedding=enabled)
+    x = torch.randn(2, 7, 3)
+    y = torch.tensor([[0, 1, 2, 0], [1, 0, 1, 2]])
+    if max_classes == 0:
+        y = y.float() / 2
+    n_train = y.size(1)
+    activations = {}
+
+    def capture(name):
+        def hook(_module, _args, output):
+            activations[name] = output.detach().clone()
+
+        return hook
+
+    model.x_embed.register_forward_hook(capture("features"))
+    model.row_ln.register_forward_hook(capture("rows"))
+    column = model.col_blocks[0]
+    with (
+        patch.object(column, "col_attn", wraps=column.col_attn) as col_attn,
+        patch.object(
+            model.icl_blocks[0], "forward", wraps=model.icl_blocks[0].forward
+        ) as icl,
+        patch.object(
+            model.y_embed_in, "forward", wraps=model.y_embed_in.forward
+        ) as early,
+        patch.object(
+            model.y_embed_icl, "forward", wraps=model.y_embed_icl.forward
+        ) as late,
+    ):
+        output = model(x, y)
+
+    col_input = col_attn.call_args.args[0]
+    expected_col = activations["features"]
+    assert early.call_count == int(enabled)
+    with torch.no_grad():
+        if enabled:
+            torch.testing.assert_close(early.call_args.args[0], y[:, :, None, None])
+            expected_col[:, :n_train] += model.y_embed_in(y[:, :, None, None])
+        expected_icl = activations["rows"].flatten(-2, -1)
+        expected_icl[:, :n_train] += model.y_embed_icl(y[:, :, None])
+    torch.testing.assert_close(col_input, expected_col)
+    late.assert_called_once()
+    torch.testing.assert_close(late.call_args.args[0], y[:, :, None])
+    torch.testing.assert_close(icl.call_args.args[0], expected_icl)
+
+    assert output.shape == (2, 3, 3)
+    assert torch.isfinite(output).all()
+    output.square().mean().backward()
+    assert (model.y_embed_in.weight.grad is not None) == enabled
+    for weight in (model.x_embed.weight, model.y_embed_icl.weight):
+        assert weight.grad is not None and weight.grad.abs().sum() > 0
+
+    for block in (column.tfm1, *model.icl_blocks):
+        layer = block.ssmax_layer
+        assert isinstance(layer, QASSMax)
+        assert layer.base_mlp[-1].weight.grad is not None
+        assert layer.query_mlp[-1].weight.grad is not None
+    assert column.tfm2.ssmax_layer is None
+    assert model.row_blocks[0].ssmax_layer is None

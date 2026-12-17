@@ -14,6 +14,16 @@ from .trainer import Trainer
 STOP_SIGNALS = (signal.SIGUSR2, signal.SIGTERM, signal.SIGINT)
 
 
+def _validate_model_variant(model: nn.Module, state: dict[str, Any]) -> None:
+    saved = state.get("target_aware_embedding", True)
+    configured = getattr(model, "target_aware_embedding", True)
+    if saved is not configured:
+        raise ValueError(
+            f"Checkpoint target_aware_embedding={saved!r} does not match "
+            f"the configured model ({configured!r})."
+        )
+
+
 def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int:
     """Load trained weights into model and return the step they were saved at.
 
@@ -24,6 +34,7 @@ def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int
     if path.is_dir():
         path = path / f"{weights}.pt"
     state = torch.load(path, map_location="cpu", weights_only=True)
+    _validate_model_variant(model, state)
     model.load_state_dict(state["model"])
     return state["step"]
 
@@ -68,7 +79,12 @@ class Checkpointer:
 
     def save(self, trainer: Trainer) -> None:
         _atomic_save(
-            {"trainer": trainer.state_dict(), "best": self.best}, self.last_path
+            {
+                "trainer": trainer.state_dict(),
+                "best": self.best,
+                "target_aware_embedding": trainer.model.target_aware_embedding,
+            },
+            self.last_path,
         )
         self._last_save = time.monotonic()
 
@@ -88,8 +104,12 @@ class Checkpointer:
         # Schedule-free optimizers keep the weights to evaluate apart from the
         # training weights; inference() swaps them in.
         with trainer.inference():
-            state = {"model": trainer.model.state_dict(), "step": trainer.step}
-            _atomic_save(state | extra, self.directory / name)
+            state = {
+                "model": trainer.model.state_dict(),
+                "step": trainer.step,
+                "target_aware_embedding": trainer.model.target_aware_embedding,
+            }
+            _atomic_save(extra | state, self.directory / name)
 
     def update_best(self, trainer: Trainer, metrics: dict[str, float]) -> bool:
         """Save best.pt if metrics[monitor] is the best value so far."""
@@ -111,6 +131,7 @@ class Checkpointer:
         # Load to CPU: the RNG states must be CPU tensors; load_state_dict
         # copies the weights onto the trainer's device.
         state = torch.load(path, map_location="cpu", weights_only=True)
+        _validate_model_variant(trainer.model, state)
         trainer.load_state_dict(state["trainer"])
         self.best = state["best"]
 
