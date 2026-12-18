@@ -76,7 +76,7 @@ class Trainer:
         self.autocast_dtype = resolve_precision(precision, self.device)
         self.max_bad_steps = max_bad_steps
 
-        self.step = 0  # optimizer updates so far
+        self.step = 0  # attempted optimizer updates, including skipped updates
         self.epoch = 0  # finished epochs
         self.tables_seen = 0
         self.skipped_steps = 0  # updates dropped because of a non-finite gradient
@@ -100,10 +100,23 @@ class Trainer:
         if callable(method):
             method()
 
+    @property
+    def optimizer_updates(self) -> int:
+        return self.step - self.skipped_steps
+
     @contextlib.contextmanager
-    def inference(self) -> Generator[None]:
+    def inference(self, *, preserve_weights: bool = False) -> Generator[None]:
         """Model and optimizer in evaluation mode (the weights to evaluate and ship)."""
         was_training = self.model.training
+        # Schedule-free mode changes use in-place interpolation. Preserve the
+        # exact training parameters when saving an intermediate checkpoint.
+        weights = (
+            [(p, p.detach().clone()) for p in self.model.parameters()]
+            if preserve_weights
+            and was_training
+            and callable(getattr(self.optimizer, "eval", None))
+            else []
+        )
         self.model.eval()
         self._set_optimizer_mode(train=False)
         try:
@@ -112,6 +125,9 @@ class Trainer:
             if was_training:
                 self.model.train()
                 self._set_optimizer_mode(train=True)
+                with torch.no_grad():
+                    for parameter, saved in weights:
+                        parameter.copy_(saved)
 
     def _autocast(self) -> contextlib.AbstractContextManager:
         if self.autocast_dtype is None:

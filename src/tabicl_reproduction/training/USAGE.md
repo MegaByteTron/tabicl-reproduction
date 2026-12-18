@@ -49,6 +49,7 @@ uv run python scripts/train.py model=tiny optimizer=muon --cfg job
 | `precision` | `auto` | `auto` (bf16 on GPUs that support it, else fp32), `bf16` or `fp32`. |
 | `log_every` | `10` | Log training metrics to `metrics.jsonl` every this many steps. |
 | `checkpoint_every_min` | `20.0` | Also save `last.pt` every this many minutes. `last.pt` is always saved after each epoch. |
+| `checkpoint_steps` | `null` | Optional list of distinct optimizer update counts to export as `step_<N>.pt`. Set the list before training. |
 | `monitor` | `eval/log_loss` | Metric that decides `best.pt` (lower is better). Needs an evaluator. |
 | `resume` | `null` | Run folder (or `last.pt`) to continue from. The data options come from the command line, not the old run: to continue a run from before random table sizes, add `data.n_samples=1024 data.max_samples=null`. |
 | `out_dir` | `null` | Output folder. By default Hydra's `outputs/<date>/<time>/`. |
@@ -145,8 +146,10 @@ Everything goes to one folder per run, `outputs/<date>/<time>/` (or `out_dir`):
 | File | When | Contents |
 |---|---|---|
 | `last.pt` | After every epoch, every `checkpoint_every_min` minutes, and on a stop | Full trainer state, used to resume. Overwritten each time. |
-| `best.pt` | After an epoch whose `monitor` value is the best so far | Model weights only. Needs an evaluator. |
-| `model.pt` | When training finishes, and on a stop | Model weights only (the latest ones). |
+| `best.pt` | After an epoch whose `monitor` value is the best so far | Metric-selected weights and metadata. Needs an evaluator. |
+| `model.pt` | When training finishes, and on a stop | Latest evaluation weights and metadata. |
+| `step_<N>.pt` | At an update listed in `checkpoint_steps` | Evaluation weights and fixed-step provenance. |
+| `.hydra/checkpoint_config.yaml` | Before training | Resolved training config for fixed-step restoration. |
 | `metrics.jsonl` | Every `log_every` steps, at each epoch end, and on a stop | One JSON row per log call. |
 | `eval_datasets.jsonl` | After every evaluation | One row per dataset (accuracy, balanced accuracy, log loss, ROC AUC, ECE, time). |
 | `run.json` | Written at the start, updated at the end | Commit, seed, device, hostname, `resumed_from`, and `end_time`, `status`, `step`, `epoch`, `signal`. |
@@ -198,3 +201,112 @@ simply missing in rows of the other types.
 | `time/data`, `time/compute`, `time/train_total` | Seconds waiting for tables, seconds in forward/backward, and total training seconds (kept across resumes). |
 | `speed/tables_per_sec` | Training throughput. |
 | `train/grad_norm`, `train/lr`, `train/skipped_steps` | Gradient norm before clipping, current learning rate, and updates skipped because of a non-finite gradient. |
+
+## MS2 fixed-step train and apply
+
+`train_apply()` pre-trains on the synthetic prior, then uses each benchmark
+table's training rows as context for predicting its test rows. The
+**provisional defaults** are the existing `small` preset and 1,000 optimizer
+updates (10 × 100), with training seed 0. The MS2 team still needs to confirm
+the final preset, budget, and intermediate steps. An export is eligible for
+application only if its attempted and completed update counts both reach
+the predetermined step.
+
+```python
+from tabicl_reproduction.train_apply import train_apply
+
+full = train_apply()
+no_targets = train_apply(method="no_target_embedding")
+no_qassmax = train_apply(method="no qassmax")
+needle = train_apply(method="full", dataset="needle", seed=7)
+
+# This run directory contains model.pt and .hydra/checkpoint_config.yaml.
+restored = train_apply(checkpoint="outputs/ms2-full/training", training_step=1000)
+```
+
+`no target embedding` and `no_qassmax` are also accepted. `tabpfn_val` uses
+OpenML splits 0 and 1 with the corrected baseline preprocessing and 2,048
+training-row cap. Needle uses the dataset owner's default context grid
+with dataset seed 0, independent of the prior seed. Each dependency must
+be installed in the checkout to use its benchmark or ablation. In
+particular, the target embedding and QASSMax switches are supplied by their
+respective model branches, and the two dataset paths require the corrected
+OpenML loader and the Needle dataset branch.
+
+A fresh call accepts a full training Hydra config as YAML or as a
+`DictConfig`. To produce a YAML config, run `scripts/train.py` with
+`--cfg job --resolve` and the desired preset and overrides. The method controls
+the ablation flags. Benchmark evaluation is disabled during pre-training.
+The optional `out_dir` saves `model.pt` and its effective Hydra config. The
+saved weights use the schedule-free optimizer's evaluation weights.
+
+Restoration accepts a run directory for `model.pt` or a path to a scheduled
+weights file. Keep the run's `.hydra/checkpoint_config.yaml` with the weights.
+The loader verifies the training configuration, seed, variant, selection
+policy, and actual updates against the recorded plan. `training_step` defaults
+to the final budget. Pass the step explicitly when restoring an intermediate
+checkpoint. Pass `seed` to check the recorded pre-training seed, or `config`
+to check the model configuration. Older weights without provenance and
+metric-selected weights are ineligible for this entry point.
+
+The result contains the canonical method, dataset, pre-training seed, actual update count,
+and one record per table and split. Each successful record has CPU tensors
+`predictions` of shape `[n_test]` and `probabilities` of shape
+`[n_test, n_classes]`. Rows follow the prepared table's test order.
+Probability columns follow `class_ids`, the consecutive encoded training
+classes. Pass `row.y_true` and `row.probabilities` to
+`tabicl_reproduction.results.compute_metrics`. It excludes labels encoded
+as `-1` and needs at least one test label seen in training. Each skipped
+or failed table has a status and reason.
+
+### Learning curves from one run
+
+Set `checkpoint_steps` in the standard training command. The values below
+are examples pending agreement on the MS2 schedule. The default evaluator
+setting leaves benchmark evaluation disabled during training.
+
+```bash
+uv run python scripts/train.py model=small cfg.seed=0 \
+  'checkpoint_steps=[100,250,500]' hydra.run.dir=outputs/ms2-curve
+```
+
+```python
+for step in (100, 250, 500):
+    results = train_apply(
+        checkpoint=f"outputs/ms2-curve/step_{step}.pt",
+        training_step=step,
+    )
+    # Pass results.tables to the learning-curve evaluator.
+```
+
+The snapshots use the schedule-free evaluation weights and leave the
+training weights intact. A resumed run can keep exporting this schedule
+when `last.pt` records the same training plan and seed. A standard resume
+with changed settings or a legacy checkpoint can continue training without
+a schedule, but its final weights lack verified fixed-step provenance.
+
+### Command line and SLURM
+
+From the repository root, use the same Hydra/Submitit job presets as
+training. The following commands run full pre-training when no checkpoint
+is supplied. Supply an explicit budget and config for the planned run.
+
+```bash
+uv run python scripts/train_apply.py method=full dataset=tabpfn_val \
+  training_step=1000 hydra.run.dir=outputs/ms2-full
+
+# Submit from the configured cluster environment.
+python scripts/train_apply.py method=no_target_embedding dataset=tabpfn_val \
+  training_step=1000 seed=0 cfg/job=gpu_5h
+
+python scripts/train_apply.py method=no_qassmax dataset=needle \
+  training_step=1000 seed=0 cfg/job=gpu_5h
+
+python scripts/train_apply.py method=full dataset=needle \
+  checkpoint=outputs/ms2-full/training training_step=1000 cfg/job=gpu_2h
+```
+
+The CLI writes `predictions.pt` in the Hydra output directory, readable with
+`torch.load(path, weights_only=True)`. Fresh runs put restorable weights
+under `training/`. The CLI prints skipped and failed tables and exits with
+a failure status if any table failed to load or predict.

@@ -15,6 +15,7 @@ MainConfig = builds(
     cfg=MISSING,
     criterion=configs.Criterion,
     populate_full_signature=True,
+    zen_exclude=["zen_cfg"],
 )
 store(
     MainConfig,

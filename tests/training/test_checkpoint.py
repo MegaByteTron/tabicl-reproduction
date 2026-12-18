@@ -1,9 +1,10 @@
 import os
 import signal
 
+import pytest
 import torch
 
-from tabicl_reproduction.training import Checkpointer
+from tabicl_reproduction.training import Checkpointer, load_model
 
 
 def test_resume_continues_the_run(make_trainer, tables, tmp_path):
@@ -24,10 +25,16 @@ def test_fit_writes_last_and_model(make_trainer, tables, tmp_path):
         tables(), n_epochs=1, steps_per_epoch=1, checkpointer=Checkpointer(tmp_path)
     )
     assert (tmp_path / "last.pt").exists()
-    assert set(torch.load(tmp_path / "model.pt", weights_only=True)) == {
+    state = torch.load(tmp_path / "model.pt", weights_only=True)
+    assert set(state) == {
         "model",
         "step",
+        "optimizer_updates",
+        "selection",
+        "target_aware_embedding",
     }
+    assert state["selection"] == "final"
+    assert state["step"] == state["optimizer_updates"] == 1
 
 
 def test_best_follows_the_monitored_metric(make_trainer, tmp_path):
@@ -41,6 +48,22 @@ def test_best_follows_the_monitored_metric(make_trainer, tmp_path):
 
     best = torch.load(tmp_path / "best.pt", weights_only=True)
     assert best["eval/log_loss"] == 0.4
+    assert best["selection"] == "metric"
+
+
+def test_target_variant_mismatch_is_rejected_by_both_loaders(make_trainer, tmp_path):
+    trainer = make_trainer()
+    checkpointer = Checkpointer(tmp_path)
+    checkpointer.save(trainer)
+    checkpointer.save_model(trainer)
+    for filename in ("last.pt", "model.pt"):
+        path = tmp_path / filename
+        state = torch.load(path, weights_only=True)
+        torch.save(state | {"target_aware_embedding": False}, path)
+    with pytest.raises(ValueError, match="target_aware_embedding"):
+        checkpointer.load(trainer, tmp_path)
+    with pytest.raises(ValueError, match="target_aware_embedding"):
+        load_model(trainer.model, tmp_path, weights="model")
 
 
 def test_maybe_save_waits_for_the_interval(make_trainer, tmp_path):

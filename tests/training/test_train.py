@@ -3,11 +3,13 @@ from functools import partial
 
 import pandas as pd
 import pytest
+import torch
 from hydra_zen import launch, store, zen
 from hydra_zen.third_party.pydantic import pydantic_parser
 from ml_project_template.config import pre_call
 
 from tabicl_reproduction.training import stores  # noqa: F401  (registers configs)
+from tabicl_reproduction.training.checkpoint import CHECKPOINT_CONFIG
 from tabicl_reproduction.training.train import main, set_seed
 
 TINY_RUN = [
@@ -52,6 +54,10 @@ def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):
     assert {"train/loss", "time/data", "epoch/loss"} <= set(metrics.columns)
     assert (tmp_path / "last.pt").exists() and (tmp_path / "model.pt").exists()
     assert (tmp_path / ".hydra" / "config.yaml").exists()
+    assert (tmp_path / CHECKPOINT_CONFIG).exists()
+    weights = torch.load(tmp_path / "model.pt", weights_only=True)
+    assert weights["provenance"]["seed"] == 0
+    assert weights["provenance"]["total_steps"] == weights["optimizer_updates"] == 4
     info = json.loads((tmp_path / "run.json").read_text())
     assert info["seed"] == 0 and info["status"] == "finished" and info["epoch"] == 2
 
