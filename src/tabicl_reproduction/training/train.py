@@ -87,6 +87,7 @@ def train(
     trainer: Callable[..., L.Trainer] | None = None,
     evaluator: Callable[..., Any] | None = None,
     logger: Callable[..., Any] | None = None,
+    config: dict[str, Any] | None = None,
 ) -> L.Trainer:
     """Train model on data; every argument is a config field.
 
@@ -94,7 +95,8 @@ def train(
     classes) that this function completes: optimizer(params), scheduler(
     optimizer, total_steps=...), trainer(**lightning_kwargs), evaluator(model,
     device) and logger(save_dir=..., name=...). The trainer's precision may be
-    "auto", "bf16", "fp32" or a Lightning string.
+    "auto", "bf16", "fp32" or a Lightning string. config is the resolved run
+    configuration for the loggers (W&B config, hparams.yaml); the caller makes it.
     """
     L.seed_everything(experiment.seed)
     # Faster float32 matmuls on Ampere+ GPUs with negligible precision loss.
@@ -145,6 +147,10 @@ def train(
     loggers: list[Any] = [CSVLogger(run_dir, name="", version="")]
     if logger is not None:
         loggers.append(logger(save_dir=str(run_dir), name=experiment.name))
+
+    if config is not None:
+        for run_logger in loggers:
+            run_logger.log_hyperparams(config)
 
     # SLURM's SIGTERM handling is ours (OnExceptionCheckpoint); auto-requeue
     # would call scontrol, which is not available inside the container.

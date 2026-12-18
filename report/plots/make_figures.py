@@ -3,8 +3,8 @@
     uv run python report/plots/make_figures.py <run folder>
     uv run python report/plots/make_figures.py <run folder> --results "results/*.csv"
 
-The run folder holds metrics.jsonl, eval_datasets.jsonl, .hydra/ and the
-weights (outputs/runs/<date>/<time>/). Writes PDFs into report/figures/
+The run folder holds metrics.csv (or the older metrics.jsonl),
+eval_datasets.jsonl, .hydra/ and the weights (outputs/runs/<date>/<time>/). Writes PDFs into report/figures/
 (or --out) and the results table into report/tables/. The confusion matrices predict a few OpenML tables again, which
 takes a few seconds on the CPU.
 """
@@ -32,7 +32,7 @@ from tabicl_reproduction.baselines import BASELINES
 from tabicl_reproduction.data import load_data
 from tabicl_reproduction.model.classifier import NanoTabICLv2Classifier
 from tabicl_reproduction.results import load_results
-from tabicl_reproduction.training.checkpoint import load_model
+from tabicl_reproduction.training.evaluate import load_model
 
 
 def win_and_loss(
@@ -63,7 +63,7 @@ def confusion_cases(
     """
     config = load_from_yaml(run_dir / ".hydra" / "config.yaml")
     model = instantiate(config.model)
-    load_model(model, run_dir, ours.removeprefix("tabicl_"))  # tabicl_best: best.pt
+    load_model(model, run_dir, ours.removeprefix("tabicl_"))  # tabicl_best: best.ckpt
     classifier = NanoTabICLv2Classifier(model.eval())
 
     found = {}

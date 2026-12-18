@@ -1,34 +1,33 @@
-"""Evaluation entry point.
+"""Evaluation: load saved weights and score them on the benchmark.
 
-Locally:      python scripts/evaluate.py model=small checkpoint=<run dir>
-On the GPU:   ... cfg/job=gpu_2h
+evaluate() takes the same pieces as train() and knows nothing about Hydra;
+configs/ builds its arguments and scripts/evaluate.py calls it:
+
+    uv run python -m scripts.evaluate model=small checkpoint=<run dir>
+
 The model config must be the one the run was trained with.
 """
 
 import json
-import random
-import sys
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
-import numpy as np
+import lightning as L
 import torch
-from ml_project_template.config import run
-from ml_project_template.utils import get_output_dir
 from torch import nn
 
-from tabicl_reproduction.model import NanoTabICLv2
-from tabicl_reproduction.training.configs import Run
 from tabicl_reproduction.training.evaluator import Evaluator
-from tabicl_reproduction.training.metrics import MetricsLogger
-from tabicl_reproduction.training.trainer import select_device
 
 
-def set_seed(seed: int) -> None:
-    # Temporary: the old CLI below is rewritten together with the configs.
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
+def select_device(name: str = "auto") -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
 
 
 def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int:
@@ -63,48 +62,32 @@ def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int
     return state["global_step"]
 
 
-def main(
-    cfg: Run,
-    model: NanoTabICLv2,
+def evaluate(
+    model: nn.Module,
     evaluator: Callable[..., Evaluator],
     checkpoint: str,
     weights: str = "best",
     device: str = "auto",
-    out_dir: str | None = None,
-) -> dict:
-    """Score saved weights on the benchmark and write eval.json.
+    seed: int = 0,
+    run_dir: str = ".",
+) -> dict[str, Any]:
+    """Score saved weights on the benchmark and write <run_dir>/eval.json.
 
-    checkpoint is a run directory (uses <weights>.pt: best or model) or a
-    weights file.
+    checkpoint is a training run directory (uses the weights: "best" or
+    "last"), a .ckpt file or a legacy .pt file. evaluator is a partial that
+    gets (model, device).
     """
-    out_dir_path = Path(out_dir) if out_dir is not None else get_output_dir()
-    out_dir_path.mkdir(parents=True, exist_ok=True)
+    L.seed_everything(seed)
+    out_dir = Path(run_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
     torch_device = select_device(device)
     step = load_model(model, checkpoint, weights)
     model.to(torch_device)
 
     result = evaluator(model, torch_device).evaluate()
-    summary = result["summary"]
-    (out_dir_path / "eval.json").write_text(
-        json.dumps(
-            {"checkpoint": checkpoint, "step": step, **result},
-            indent=2,
-        )
+    (out_dir / "eval.json").write_text(
+        json.dumps({"checkpoint": checkpoint, "step": step, **result}, indent=2)
     )
-    # Same metric names as during training, so W&B plots line up.
-    MetricsLogger(out_dir_path).log(
-        {f"eval/{k}": v for k, v in summary.items()}, step=step
-    )
-    print(f"Evaluated {checkpoint} (step {step}): {summary}")
-    print(f"Writing results to {out_dir_path}")
+    print(f"Evaluated {checkpoint} (step {step}): {result['summary']}")
+    print(f"Writing results to {out_dir}")
     return result
-
-
-def cli() -> None:
-    import tabicl_reproduction.cluster.jobs  # noqa: F401  (cfg/job presets)
-    from tabicl_reproduction.training import stores  # noqa: F401
-
-    # run() always composes the "root" config; -cn picks the evaluation one.
-    # Set before the job is submitted, so a cfg/job resubmission keeps it.
-    sys.argv[1:1] = ["-cn", "eval_root"]
-    run(main, seed_fn=set_seed)

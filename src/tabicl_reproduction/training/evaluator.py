@@ -48,9 +48,8 @@ class Evaluator:
         self,
         model: nn.Module,
         device: torch.device | str,
-        # Any, not Iterable: the pydantic parser used by the CLI would turn an
-        # Iterable into a one-shot iterator, and the second evaluation would
-        # find no tables.
+        # Any, not Iterable: the tables are iterated at every evaluation, so
+        # a one-shot iterator would find none the second time.
         tables: Any = None,
         max_classes: int = 10,
     ):

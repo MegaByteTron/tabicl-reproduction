@@ -1,11 +1,9 @@
 import pytest
 import torch
-from torch import nn
 from torch.utils.data import DataLoader, IterableDataset
 
 from tabicl_reproduction.data import TableSample
 from tabicl_reproduction.model import NanoTabICLv2
-from tabicl_reproduction.training import Trainer
 
 
 def tiny_model() -> NanoTabICLv2:
@@ -35,24 +33,6 @@ def make_sample():
             torch.randn(n_test, n_features),
             y_test,
             dataset_id=7,
-        )
-
-    return make
-
-
-@pytest.fixture
-def make_trainer():
-    def make(**kwargs) -> Trainer:
-        model = tiny_model()
-        optimizer = kwargs.pop(
-            "optimizer", torch.optim.AdamW(model.parameters(), lr=1e-3)
-        )
-        return Trainer(
-            model,
-            optimizer,
-            nn.CrossEntropyLoss(ignore_index=-1),
-            device="cpu",
-            **kwargs,
         )
 
     return make

@@ -4,7 +4,7 @@ from functools import partial
 import pytest
 import torch
 
-from tabicl_reproduction.training.evaluate import load_model, main
+from tabicl_reproduction.training.evaluate import evaluate, load_model
 from tabicl_reproduction.training.evaluator import Evaluator
 
 from .conftest import tiny_model
@@ -80,25 +80,21 @@ def test_missing_weights_raise(tmp_path):
         load_model(tiny_model(), tmp_path)
 
 
-def test_main_writes_eval_json(make_sample, tmp_path):
-    from tabicl_reproduction.training.configs import Run
-
+def test_evaluate_writes_eval_json(make_sample, tmp_path):
     run_dir = tmp_path / "run"
     lightning_checkpoint(
         run_dir / "checkpoints" / "best.ckpt", perturbed_state(), step=2
     )
     out = tmp_path / "eval"
     evaluator = partial(Evaluator, tables=[make_sample(), make_sample()])
-    result = main(
-        Run(),
+    result = evaluate(
         tiny_model(),
         evaluator,
         checkpoint=str(run_dir),
         device="cpu",
-        out_dir=str(out),
+        run_dir=str(out),
     )
 
     saved = json.loads((out / "eval.json").read_text())
     assert saved["step"] == 2
     assert saved["summary"]["n_datasets"] == 2 == len(result["datasets"])
-    assert (out / "metrics.jsonl").exists()

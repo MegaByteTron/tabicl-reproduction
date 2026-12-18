@@ -10,7 +10,7 @@ from comparison import (
 )
 from confusion import ConfusionCase, plot_confusion_matrices
 from make_figures import win_and_loss
-from training_curves import plot_training
+from training_curves import load_run, plot_training
 
 
 def test_per_table_averages_splits_and_keeps_common_tables(results):
@@ -78,3 +78,29 @@ def test_results_table_bolds_best_per_source(tmp_path, results):
         cells = row.split(" & ")
         assert cells[1] == r"\textbf{1.000}" and r"\textbf{0.000}" in cells[5]
     assert text.count(r"\midrule") == 2
+
+
+def test_load_run_reads_csv_and_falls_back_to_jsonl(tmp_path, run_logs):
+    metrics, evals = run_logs
+    evals.to_json(tmp_path / "eval_datasets.jsonl", orient="records", lines=True)
+
+    # Old runs: metrics.jsonl, one row per log call with only the logged keys.
+    metrics.to_json(tmp_path / "metrics.jsonl", orient="records", lines=True)
+    old_metrics, old_evals = load_run(tmp_path)
+    assert len(old_metrics) == len(metrics) and len(old_evals) == len(evals)
+
+    # Lightning's CSVLogger: the same rows, NaN where a metric was not logged,
+    # and it wins when both files exist.
+    metrics.iloc[:5].to_csv(tmp_path / "metrics.csv", index=False)
+    csv_metrics, _ = load_run(tmp_path)
+    assert len(csv_metrics) == 5
+    assert csv_metrics["eval/log_loss"].isna().all()
+
+
+def test_training_plot_from_csv_columns(tmp_path, results, run_logs):
+    metrics, evals = run_logs
+    metrics.to_csv(tmp_path / "metrics.csv", index=False)
+    evals.to_json(tmp_path / "eval_datasets.jsonl", orient="records", lines=True)
+    csv_metrics, csv_evals = load_run(tmp_path)
+    plot_training(csv_metrics, csv_evals, results, tmp_path / "training.pdf")
+    assert (tmp_path / "training.pdf").stat().st_size > 0

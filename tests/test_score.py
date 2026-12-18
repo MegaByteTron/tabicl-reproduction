@@ -1,6 +1,7 @@
 import sys
 
 import pandas as pd
+import pytest
 import torch
 from hydra_zen import save_as_yaml
 
@@ -34,13 +35,23 @@ def test_orders_are_averaged(model):
     assert not torch.allclose(proba, predict_proba(model, table, n_orders=1))
 
 
-def test_score_command(tmp_path, monkeypatch):
-    # A fake training run: the resolved config and best.pt, as training writes them.
+@pytest.mark.parametrize("legacy", [False, True], ids=["ckpt", "legacy_pt"])
+def test_score_command(tmp_path, monkeypatch, legacy):
+    # A fake training run: the resolved config and the best weights, as training
+    # writes them (checkpoints/best.ckpt; runs before Lightning wrote best.pt).
     run_dir = tmp_path / "run"
     (run_dir / ".hydra").mkdir(parents=True)
     sizes = {"embed_dim": 16, "col_num_blocks": 1, "row_num_blocks": 1}
     model = NanoTabICLv2(max_classes=10, out_dim=10, icl_num_blocks=1, **sizes)
-    torch.save({"model": model.state_dict(), "step": 7}, run_dir / "best.pt")
+    if legacy:
+        torch.save({"model": model.state_dict(), "step": 7}, run_dir / "best.pt")
+    else:
+        (run_dir / "checkpoints").mkdir()
+        state = {f"model.{k}": v for k, v in model.state_dict().items()}
+        torch.save(
+            {"state_dict": state, "global_step": 7},
+            run_dir / "checkpoints" / "best.ckpt",
+        )
     config = {
         "_target_": "tabicl_reproduction.model.model.NanoTabICLv2",
         "max_classes": 10,

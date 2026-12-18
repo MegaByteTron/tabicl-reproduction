@@ -1,11 +1,11 @@
 """Score a trained model on the same tables as the baselines.
 
 From the repo root, with a run folder from training (it has .hydra/ and the
-weights; see training/USAGE.md):
+weights; see training/README.md):
 
     uv run python -m tabicl_reproduction.score <run dir> --limit 5   # quick test
-    uv run python -m tabicl_reproduction.score <run dir>             # best.pt
-    uv run python -m tabicl_reproduction.score <run dir> --weights model
+    uv run python -m tabicl_reproduction.score <run dir>             # checkpoints/best.ckpt
+    uv run python -m tabicl_reproduction.score <run dir> --weights last
 
 Writes results/tabicl_<weights>.csv next to the baselines, then prints the
 summary of all models and saves results/summary.txt.
@@ -22,7 +22,7 @@ from torch import nn
 from tabicl_reproduction.baselines import result_tables, write_summary
 from tabicl_reproduction.data import TableSample
 from tabicl_reproduction.results import ResultsWriter, make_table_id
-from tabicl_reproduction.training.checkpoint import load_model
+from tabicl_reproduction.training.evaluate import load_model
 
 N_ORDERS = 8  # the official TabICL code also averages 8 predictions
 
@@ -87,7 +87,7 @@ def score(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Score a trained model.")
     parser.add_argument("run_dir", type=Path, help="training run folder")
-    parser.add_argument("--weights", choices=["best", "model"], default="best")
+    parser.add_argument("--weights", choices=["best", "last", "model"], default="best")
     parser.add_argument("--limit", type=int, help="tables per source, quick test")
     parser.add_argument(
         "--out", type=Path, help="default: results/ (results_test/ with --limit)"
@@ -106,7 +106,7 @@ def main() -> None:
     model = instantiate(config.model)
     step = load_model(model, args.run_dir, args.weights)
     model.to(args.device).eval()
-    print(f"Scoring {args.run_dir / args.weights}.pt (step {step})")
+    print(f"Scoring {args.weights} weights of {args.run_dir} (step {step})")
     score(
         model,
         out_csv,

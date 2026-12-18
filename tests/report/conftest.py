@@ -47,7 +47,7 @@ def results() -> pd.DataFrame:
 
 @pytest.fixture
 def run_logs() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Fake metrics.jsonl and eval_datasets.jsonl of a run, as load_run returns."""
+    """Fake metrics and eval_datasets.jsonl of a run, as load_run returns."""
     steps = np.arange(10, 210, 10)
     train = pd.DataFrame({"step": steps, "train/loss": np.linspace(2, 0.5, 20)})
     eval_steps = steps[steps % 50 == 0]

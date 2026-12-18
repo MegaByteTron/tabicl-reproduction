@@ -2,7 +2,8 @@
 
     uv run python report/plots/training_curves.py <run folder> "results/*.csv"
 
-The run folder is the one holding metrics.jsonl and eval_datasets.jsonl
+The run folder is the one holding metrics.csv (older runs: metrics.jsonl)
+and eval_datasets.jsonl
 (outputs/runs/<date>/<time>/). Writes report/figures/training.pdf.
 make_figures.py makes it together with all other figures.
 """
@@ -30,9 +31,18 @@ from tabicl_reproduction.score import N_ORDERS
 
 
 def load_run(run_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """metrics.jsonl (one row per logged step) and eval_datasets.jsonl
-    (one row per eval step and tabpfn_val dataset) of a run."""
-    metrics = pd.read_json(run_dir / "metrics.jsonl", lines=True)
+    """The logged metrics and eval_datasets.jsonl (one row per eval step and
+    tabpfn_val dataset) of a run.
+
+    metrics.csv (Lightning's CSVLogger) has one row per log call, with NaN
+    for the metrics not logged in it, as the plots expect. Runs from before
+    the switch to Lightning have metrics.jsonl instead, with the same columns.
+    """
+    csv = run_dir / "metrics.csv"
+    if csv.exists():
+        metrics = pd.read_csv(csv)
+    else:
+        metrics = pd.read_json(run_dir / "metrics.jsonl", lines=True)
     evals = pd.read_json(run_dir / "eval_datasets.jsonl", lines=True)
     return metrics, evals
 
@@ -50,7 +60,7 @@ def draw_training_loss(ax, metrics: pd.DataFrame, smooth: int = 20) -> None:
 
 def draw_validation_loss(ax, metrics: pd.DataFrame) -> None:
     """Log loss on tabpfn_val; the dotted line marks the step with the lowest
-    value (saved as best.pt). Rising while the training loss keeps falling
+    value (saved as best.ckpt). Rising while the training loss keeps falling
     would mean overfitting."""
     evals = metrics.dropna(subset=["eval/log_loss"])
     best_step = evals.loc[evals["eval/log_loss"].idxmin(), "step"]

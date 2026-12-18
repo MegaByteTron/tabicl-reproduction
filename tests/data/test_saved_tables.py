@@ -2,10 +2,11 @@ import json
 
 import pytest
 import torch
+from configs.data import PriorData
+from configs.model import PaperModel
 
 from tabicl_reproduction.data import load_data
 from tabicl_reproduction.prior_val import PRIOR_SETTINGS, save_prior_tables
-from tabicl_reproduction.training.configs import PaperModel, PriorData
 
 
 def as_lists(tables):
