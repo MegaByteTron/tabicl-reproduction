@@ -7,7 +7,7 @@ from tabicl_reproduction.model import NanoTabICLv2
 from tabicl_reproduction.training import Trainer
 
 
-def tiny_model() -> NanoTabICLv2:
+def tiny_model(*, use_target_aware_embedding: bool = True) -> NanoTabICLv2:
     return NanoTabICLv2(
         max_classes=10,
         out_dim=10,
@@ -18,6 +18,7 @@ def tiny_model() -> NanoTabICLv2:
         col_nhead=2,
         row_nhead=2,
         icl_nhead=2,
+        use_target_aware_embedding=use_target_aware_embedding,
     )
 
 
@@ -41,8 +42,8 @@ def make_sample():
 
 @pytest.fixture
 def make_trainer():
-    def make(**kwargs) -> Trainer:
-        model = tiny_model()
+    def make(*, use_target_aware_embedding: bool = True, **kwargs) -> Trainer:
+        model = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
         optimizer = kwargs.pop(
             "optimizer", torch.optim.AdamW(model.parameters(), lr=1e-3)
         )

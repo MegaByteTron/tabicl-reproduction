@@ -73,6 +73,25 @@ Every preset has the same remaining defaults (`max_classes=10`,
 with `model.<key>=...`, for example `model.embed_dim=32`. `max_classes` also
 sets the prior's and the evaluator's class limit.
 
+#### MS2 target-aware embedding ablation
+
+`model.use_target_aware_embedding=true` is the default for `paper`, `small`,
+and `tiny`. Set it to `false` to skip adding the training targets to the
+feature embeddings before column attention. The ICL stage still gets the
+training targets.
+
+```bash
+# Train the ablation
+uv run python scripts/train.py model=small model.use_target_aware_embedding=false hydra.run.dir=outputs/ms2-no-target
+
+# Evaluate its final weights
+uv run python scripts/evaluate.py model=small model.use_target_aware_embedding=false checkpoint=outputs/ms2-no-target weights=model
+```
+
+The setting is saved in `.hydra/config.yaml`. Use the same setting when
+resuming or evaluating: weights of the other setting fail to load, because
+only the `true` model has `y_embed_in`. MS1 runs used `true`.
+
 ### `optimizer=` (default `adamw_sf`)
 
 | Preset | What it is | Defaults |

@@ -4,7 +4,7 @@ from functools import partial
 import pandas as pd
 import pytest
 import torch
-from hydra_zen import launch, store, zen
+from hydra_zen import instantiate, launch, load_from_yaml, store, zen
 from hydra_zen.third_party.pydantic import pydantic_parser
 from ml_project_template.config import pre_call
 
@@ -44,6 +44,30 @@ def run_cli(tmp_path, *overrides: str):
         overrides=[*TINY_RUN, f"hydra.run.dir={tmp_path}", *overrides],
         version_base=None,
     )
+
+
+@pytest.mark.parametrize("root", ["root", "eval_root"])
+@pytest.mark.parametrize("preset", ["paper", "small", "tiny"])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_target_aware_embedding_model_config(tmp_path, root, preset, enabled):
+    def check_override(cfg):
+        assert cfg.model.use_target_aware_embedding is enabled
+
+    overrides = [f"model={preset}", f"hydra.run.dir={tmp_path}"]
+    if not enabled:
+        overrides.append("model.use_target_aware_embedding=false")
+    launch(
+        store[None, root],
+        check_override,
+        overrides=overrides,
+        version_base=None,
+    )
+    saved = load_from_yaml(tmp_path / ".hydra" / "config.yaml")
+    assert saved.model.use_target_aware_embedding is enabled
+    if preset == "tiny":
+        assert instantiate(saved.model).use_target_aware_embedding is enabled
+        del saved.model["use_target_aware_embedding"]
+        assert instantiate(saved.model).use_target_aware_embedding is True
 
 
 def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):
