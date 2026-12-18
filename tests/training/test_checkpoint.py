@@ -1,9 +1,12 @@
 import os
 import signal
 
+import pytest
 import torch
 
-from tabicl_reproduction.training import Checkpointer
+from tabicl_reproduction.training import Checkpointer, load_model
+
+from .conftest import tiny_model
 
 
 def test_resume_continues_the_run(make_trainer, tables, tmp_path):
@@ -68,3 +71,17 @@ def test_slurm_signal_stops_and_saves(make_trainer, tables, tmp_path):
     assert status == "stopped"
     assert (tmp_path / "last.pt").exists()
     assert (tmp_path / "model.pt").exists()  # the weights so far, for evaluation
+
+
+@pytest.mark.parametrize("use_target_aware_embedding", [True, False])
+def test_weights_load_only_into_the_same_target_embedding_setting(
+    tmp_path, use_target_aware_embedding
+):
+    saved = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
+    torch.save({"model": saved.state_dict(), "step": 5}, tmp_path / "model.pt")
+    same = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
+    assert load_model(same, tmp_path, "model") == 5
+    # The other setting has (or lacks) y_embed_in, so strict loading fails.
+    other = tiny_model(use_target_aware_embedding=not use_target_aware_embedding)
+    with pytest.raises(RuntimeError, match="y_embed_in"):
+        load_model(other, tmp_path, "model")

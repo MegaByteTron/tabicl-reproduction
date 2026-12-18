@@ -39,7 +39,14 @@ def test_score_command(tmp_path, monkeypatch):
     run_dir = tmp_path / "run"
     (run_dir / ".hydra").mkdir(parents=True)
     sizes = {"embed_dim": 16, "col_num_blocks": 1, "row_num_blocks": 1}
-    model = NanoTabICLv2(max_classes=10, out_dim=10, icl_num_blocks=1, **sizes)
+    model = NanoTabICLv2(
+        max_classes=10,
+        out_dim=10,
+        icl_num_blocks=1,
+        embed_dim=sizes["embed_dim"],
+        col_num_blocks=sizes["col_num_blocks"],
+        row_num_blocks=sizes["row_num_blocks"],
+    )
     torch.save({"model": model.state_dict(), "step": 7}, run_dir / "best.pt")
     config = {
         "_target_": "tabicl_reproduction.model.model.NanoTabICLv2",
