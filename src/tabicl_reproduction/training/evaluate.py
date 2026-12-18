@@ -27,14 +27,14 @@ def main(
     model: NanoTabICLv2,
     evaluator: Callable[..., Evaluator],
     checkpoint: str,
-    weights: str = "best",
+    weights: str = "model",
     device: str = "auto",
     out_dir: str | None = None,
 ) -> dict:
     """Score saved weights on the benchmark and write eval.json.
 
-    checkpoint is a run directory (uses <weights>.pt: best or model) or a
-    weights file.
+    checkpoint is a run directory (uses <weights>.pt, e.g. model or
+    step_1000) or a weights file.
     """
     out_dir_path = Path(out_dir) if out_dir is not None else get_output_dir()
     out_dir_path.mkdir(parents=True, exist_ok=True)

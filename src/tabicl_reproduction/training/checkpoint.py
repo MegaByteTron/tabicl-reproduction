@@ -14,11 +14,11 @@ from .trainer import Trainer
 STOP_SIGNALS = (signal.SIGUSR2, signal.SIGTERM, signal.SIGINT)
 
 
-def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int:
+def load_model(model: nn.Module, path: str | Path, weights: str = "model") -> int:
     """Load trained weights into model and return the step they were saved at.
 
-    path is a weights file (best.pt, model.pt) or a run directory, in which
-    case <weights>.pt is used. Needs no Trainer, so it also works for inference.
+    path is a weights file (model.pt, step_1000.pt, ...) or a run directory,
+    in which case <weights>.pt is used. Needs no Trainer, so it also works for inference.
     """
     path = Path(path)
     if path.is_dir():

@@ -159,9 +159,9 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     the test rows) are left out of the mean. df comes from results.load_results().
     """
     ok = df[df["status"] == "ok"]
-    # A model at one checkpoint is one "run"; dropna=False keeps the
-    # baselines, which have an empty checkpoint_step.
-    run = ok.groupby(["model", "checkpoint_step"], dropna=False).ngroup()
+    # A model at one seed and checkpoint is one "run"; dropna=False keeps the
+    # baselines, which have an empty seed and checkpoint_step.
+    run = ok.groupby(["model", "seed", "checkpoint_step"], dropna=False).ngroup()
     ok = ok.assign(run=run)
     # Per source, keep only the tables that every run scored.
     key = ["source", "table_id", "split_seed"]
@@ -171,13 +171,17 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
     if common.duplicated(["run", *key]).any():
         raise ValueError("A model has two rows for the same table; check the CSVs")
 
-    # dropna=False: baselines have an empty checkpoint_step, which pandas
-    # would otherwise drop from the groups.
-    groups = common.groupby(["model", "checkpoint_step", "source"], dropna=False)
+    # dropna=False: baselines have an empty seed and checkpoint_step, which
+    # pandas would otherwise drop from the groups.
+    groups = common.groupby(
+        ["model", "seed", "checkpoint_step", "source"], dropna=False
+    )
     summary = groups[list(METRICS)].agg(["mean", "std"])
     summary.columns = [f"{metric}_{stat}" for metric, stat in summary.columns]
     summary.insert(0, "n_tables", groups.size())
-    return summary.reset_index()
+    # Whole numbers, so summary.txt shows 42, not 42.000.
+    summary = summary.reset_index()
+    return summary.astype({"seed": "Int64", "checkpoint_step": "Int64"})
 
 
 def result_tables(

@@ -82,13 +82,22 @@ def test_bug_in_our_code_is_not_hidden(tmp_path):
         )
 
 
-def row(model, table_id, roc_auc=0.5, step=math.nan, source="tabpfn_val", ok=True):
+def row(
+    model,
+    table_id,
+    roc_auc=0.5,
+    step=math.nan,
+    source="tabpfn_val",
+    ok=True,
+    seed=math.nan,
+):
     return dict.fromkeys(COLUMNS, math.nan) | {
         "model": model,
         "source": source,
         "table_id": table_id,
         "split_seed": 0,
         "checkpoint_step": step,
+        "seed": seed,
         "roc_auc": roc_auc if ok else math.nan,
         "status": "ok" if ok else "skipped",
     }
@@ -156,6 +165,19 @@ def test_summary_with_checkpoints_and_nan():
     summary = summarize(pd.DataFrame(rows))
     assert list(summary["n_tables"]) == [2, 2, 2]  # each checkpoint on its own
     assert list(summary["roc_auc_mean"]) == pytest.approx([0.8, 0.85, 0.8])
+
+
+def test_summary_keeps_seeds_apart():
+    rows = [
+        row("rf", "31", 0.8),  # a baseline: no seed, no step
+        row("full", "31", 0.9, step=1000, seed=42),
+        row("full", "31", 0.7, step=1000, seed=43),
+    ]
+    summary = summarize(pd.DataFrame(rows)).set_index(["model", "seed"])
+    assert summary.loc[("full", 42), "roc_auc_mean"] == 0.9
+    assert summary.loc[("full", 43), "roc_auc_mean"] == 0.7
+    assert summary.loc["rf", "roc_auc_mean"].tolist() == [0.8]
+    assert str(summary["checkpoint_step"].dtype) == "Int64"  # prints as 1000
 
 
 def test_summary_refuses_duplicate_rows():
