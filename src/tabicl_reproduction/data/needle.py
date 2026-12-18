@@ -86,16 +86,19 @@ class NeedleDataset(IterableDataset[TableSample]):
             yield needle_table(n, self.seed)
 
 
+def mark_anchor(ax, sample, view) -> None:
+    """show() overlay: draw the anchor (row 0) as a big white triangle."""
+    # Imported here: plotting is only needed for figures.
+    from tabicl_reproduction.viz import to_numpy
+
+    x, y = view.transform(to_numpy(sample.X_train[:1]))[0]
+    ax.scatter(x, y, marker="^", s=80, c="white", edgecolors="black", zorder=5)
+
+
 def main() -> None:
     import argparse
 
-    # Imported here: plotting is only needed for this command.
-    from tabicl_reproduction.viz import show, to_numpy
-
-    def mark_anchor(ax, sample, view):
-        # Draw the anchor (row 0) as a big white triangle so it stands out.
-        x, y = view.transform(to_numpy(sample.X_train[:1]))[0]
-        ax.scatter(x, y, marker="^", s=80, c="white", edgecolors="black", zorder=5)
+    from tabicl_reproduction.viz import show
 
     parser = argparse.ArgumentParser(description="Plot the 1K and 15K needle tables.")
     parser.add_argument(
