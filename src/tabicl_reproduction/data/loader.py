@@ -7,6 +7,7 @@ from typing import Any
 from torch.utils.data import DataLoader, IterableDataset
 
 from .benchmarks import BENCHMARKS
+from .needle import NeedleDataset
 from .openml_tables import OpenMLDataset
 from .preprocessing import Size
 from .saved_tables import SavedTablesDataset
@@ -83,6 +84,8 @@ def load_data(
             Any name in BENCHMARKS (e.g. "tabpfn_val", the TabPFNv2
             classification development datasets) reads those OpenML
             datasets from disk. Each sample has sample.dataset_id.
+            "needle" gives the needle-in-a-haystack tables (see needle.py),
+            one per size; dataset_id is the number of negatives.
         transformation: applied to every table, takes and returns a sample.
         n_train: training size per table. int = rows, float = fraction.
             For benchmarks it is capped at 2048 rows.
@@ -92,10 +95,11 @@ def load_data(
             process). The prior is CPU-bound, so this keeps a GPU busy.
             PyTorch gives every worker its own random, numpy and torch seed.
         prefetch_factor: tables each worker prepares ahead.
-        **kwargs: passed to PriorDataset or OpenMLDataset
+        **kwargs: passed to PriorDataset, OpenMLDataset or NeedleDataset
             (e.g. n_samples, max_features, data_dir, seed, split_seed,
-            download). data_dir defaults to default_data_dir() for OpenML
-            and default_data_dir() / "prior_val" for the saved tables.
+            download, n_negative). data_dir defaults to default_data_dir()
+            for OpenML and default_data_dir() / "prior_val" for the saved
+            tables.
     """
     name = dataset.replace(" ", "_")
     if name == "prior":
@@ -105,6 +109,10 @@ def load_data(
             raise ValueError("prior_val tables are saved with fixed splits")
         kwargs.setdefault("data_dir", default_data_dir() / name)
         source = SavedTablesDataset(**kwargs)
+    elif name == "needle":
+        if n_train is not None or n_test is not None:
+            raise ValueError("needle tables have fixed sizes, use n_negative")
+        source = NeedleDataset(**kwargs)
     elif name in BENCHMARKS:
         kwargs.setdefault("data_dir", default_data_dir())
         source = OpenMLDataset(
@@ -114,7 +122,9 @@ def load_data(
             **kwargs,
         )
     else:
-        options = ", ".join(repr(n) for n in ["prior", "prior_val", *BENCHMARKS])
+        options = ", ".join(
+            repr(n) for n in ["prior", "prior_val", "needle", *BENCHMARKS]
+        )
         raise ValueError(f"Unknown dataset {dataset!r}, expected one of {options}")
 
     if transformation is not None:
