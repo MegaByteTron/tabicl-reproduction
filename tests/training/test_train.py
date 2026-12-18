@@ -1,87 +1,270 @@
-import json
+import os
+import signal
+import subprocess
+import sys
+import textwrap
 from functools import partial
 
+import lightning as L
 import pandas as pd
 import pytest
-from hydra_zen import launch, store, zen
-from hydra_zen.third_party.pydantic import pydantic_parser
-from ml_project_template.config import pre_call
+import schedulefree
+import torch
+from lightning.pytorch.callbacks import Callback
+from lightning.pytorch.loggers import WandbLogger
 
-from tabicl_reproduction.training import stores  # noqa: F401  (registers configs)
-from tabicl_reproduction.training.train import main, set_seed
-
-TINY_RUN = [
-    "model=tiny",
-    "~evaluator",  # tabpfn_val would download from OpenML
-    "epochs=2",
-    "steps_per_epoch=2",
-    "accum_steps=2",
-    "data.n_samples=64",
-    "data.max_samples=null",
-    "data.max_features=4",
-    "log_every=1",
-]
-
-
-@pytest.fixture(scope="module", autouse=True)
-def hydra_store():
-    store.add_to_hydra_store(overwrite_ok=True)
-
-
-def run_cli(tmp_path, *overrides: str):
-    # Same wrapping as the template's run(), without reading sys.argv.
-    task = zen(
-        main,
-        pre_call=partial(pre_call, seed_fn=set_seed),
-        resolve_pre_call=False,
-        instantiation_wrapper=pydantic_parser,
-    )
-    return launch(
-        store[None, "root"],
-        task,
-        overrides=[*TINY_RUN, f"hydra.run.dir={tmp_path}", *overrides],
-        version_base=None,
-    )
-
-
-def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):
-    run_cli(tmp_path)
-
-    metrics = pd.read_json(tmp_path / "metrics.jsonl", lines=True)
-    assert metrics["step"].max() == 4
-    assert {"train/loss", "time/data", "epoch/loss"} <= set(metrics.columns)
-    assert (tmp_path / "last.pt").exists() and (tmp_path / "model.pt").exists()
-    assert (tmp_path / ".hydra" / "config.yaml").exists()
-    info = json.loads((tmp_path / "run.json").read_text())
-    assert info["seed"] == 0 and info["status"] == "finished" and info["epoch"] == 2
-
-
-def test_cli_resume(tmp_path):
-    run_cli(tmp_path / "first", "epochs=1")
-    run_cli(tmp_path / "second", f"resume={tmp_path / 'first'}")
-
-    metrics = pd.read_json(tmp_path / "second" / "metrics.jsonl", lines=True)
-    assert metrics["step"].min() > 2  # continued after the first run's 2 steps
-
-
-@pytest.mark.parametrize(
-    "group", ["optimizer=adamw", "optimizer=muon", "scheduler=warmup_cosine"]
+from tabicl_reproduction.data import load_data
+from tabicl_reproduction.training.callbacks import RNGStateCallback
+from tabicl_reproduction.training.evaluator import Evaluator
+from tabicl_reproduction.training.optim import (
+    constant_schedule,
+    muon_adamw,
+    warmup_cosine,
 )
-def test_every_option_runs(tmp_path, group):
-    run_cli(tmp_path, group, "epochs=1")
-    assert (tmp_path / "model.pt").exists()
+from tabicl_reproduction.training.train import (
+    Experiment,
+    resolve_precision,
+    resolve_resume,
+    train,
+)
+
+from .conftest import tiny_model
+
+TRAINER = partial(
+    L.Trainer, accelerator="cpu", enable_progress_bar=False, enable_model_summary=False
+)
+OPTIMIZERS = {
+    "adamw_sf": partial(schedulefree.AdamWScheduleFree, lr=1e-2),
+    "adamw": partial(torch.optim.AdamW, lr=1e-3),
+    "muon": partial(muon_adamw, lr=1e-3),
+}
+SCHEDULERS = {"constant": constant_schedule, "warmup_cosine": warmup_cosine}
+
+
+def tiny_data(num_workers: int = 0, max_features: int = 4):
+    return load_data(
+        "prior", n_samples=64, max_features=max_features, num_workers=num_workers
+    )
+
+
+def run(run_dir, optimizer="adamw", scheduler="constant", data=None, **kwargs):
+    fields = dict(
+        max_steps=4,
+        accum_steps=2,
+        eval_every_n_steps=2,
+        log_every_n_steps=1,
+        checkpoint_every_n_steps=2,
+        run_dir=str(run_dir),
+    ) | kwargs.pop("experiment", {})
+    experiment = Experiment(**fields)
+    return train(
+        experiment,
+        tiny_model(),
+        OPTIMIZERS[optimizer],
+        SCHEDULERS[scheduler],
+        tiny_data() if data is None else data,
+        trainer=kwargs.pop("trainer", TRAINER),
+        **kwargs,
+    )
+
+
+def metrics(run_dir) -> pd.DataFrame:
+    return pd.read_csv(run_dir / "metrics.csv")
+
+
+@pytest.mark.parametrize("optimizer", OPTIMIZERS)
+@pytest.mark.parametrize("scheduler", SCHEDULERS)
+def test_every_option_runs(tmp_path, optimizer, scheduler):
+    trainer = run(tmp_path, optimizer, scheduler)
+
+    assert trainer.global_step == 4
+    assert (tmp_path / "checkpoints" / "last.ckpt").exists()
+    logged = metrics(tmp_path)
+    assert logged["step"].max() == 4
+    assert {"train/loss", "time/data", "epoch/loss"} <= set(logged.columns)
+    # No evaluator, no best checkpoint; and on_exception.ckpt is removed at the end.
+    assert sorted(p.name for p in (tmp_path / "checkpoints").iterdir()) == ["last.ckpt"]
+
+
+def test_evaluator_logs_and_saves_best(tmp_path, make_sample):
+    evaluator = partial(Evaluator, tables=[make_sample(), make_sample()])
+    run(tmp_path, evaluator=evaluator)
+
+    logged = metrics(tmp_path)
+    assert logged["eval/log_loss"].dropna().tolist() != []
+    assert logged["eval/log_loss"].notna().sum() == 2  # every 2 of 4 steps
+    assert (tmp_path / "checkpoints" / "best.ckpt").exists()
+    rows = pd.read_json(tmp_path / "eval_datasets.jsonl", lines=True)
+    assert rows["step"].tolist() == [2, 2, 4, 4]
+
+
+def test_resume_continues_step_and_counters(tmp_path):
+    run(tmp_path / "first", experiment={"max_steps": 2})
+    trainer = run(
+        tmp_path / "second", experiment={"max_steps": 4, "resume": str(tmp_path / "first")}
+    )  # fmt: skip
+
+    assert trainer.global_step == 4
+    assert trainer.lightning_module.tables_seen == 8  # 2 + 2 steps of 2 tables
+    assert metrics(tmp_path / "second")["step"].min() > 2
+
+
+def test_resume_from_a_checkpoint_file(tmp_path):
+    run(tmp_path / "first", experiment={"max_steps": 2})
+    ckpt = tmp_path / "first" / "checkpoints" / "last.ckpt"
+    trainer = run(tmp_path / "second", experiment={"resume": str(ckpt)})
+    assert trainer.global_step == 4
+
+
+def test_resume_restores_rng_before_training(tmp_path):
+    seen = {}
+
+    class Probe(Callback):
+        # Runs after the callbacks are restored and before the DataLoader
+        # iterator (and so the workers' seeds) is created.
+        def on_fit_start(self, trainer, pl_module):
+            seen["rng"] = torch.get_rng_state()
+
+    first = L.Trainer(
+        accelerator="cpu", max_steps=1, callbacks=[RNGStateCallback()],
+        enable_progress_bar=False, logger=False, enable_checkpointing=False,
+        enable_model_summary=False,
+    )  # fmt: skip
+    from tabicl_reproduction.training.module import TabICLModule
+
+    def module():
+        return TabICLModule(tiny_model(), OPTIMIZERS["adamw"], constant_schedule, 4)
+
+    first.fit(module(), tiny_data())
+    first.save_checkpoint(tmp_path / "rng.ckpt")
+    expected = torch.get_rng_state()
+
+    torch.manual_seed(123)  # a different state, which resuming must replace
+    second = L.Trainer(
+        accelerator="cpu", max_steps=2, callbacks=[RNGStateCallback(), Probe()],
+        enable_progress_bar=False, logger=False, enable_checkpointing=False,
+        enable_model_summary=False,
+    )  # fmt: skip
+    second.fit(module(), tiny_data(), ckpt_path=str(tmp_path / "rng.ckpt"))
+    assert torch.equal(seen["rng"], expected)
 
 
 def test_resume_with_workers_does_not_repeat_tables(tmp_path):
-    # Tables come from DataLoader workers, as on the cluster.
-    options = ("data.num_workers=2", "data.max_features=50", "steps_per_epoch=4")
-    run_cli(tmp_path / "first", "epochs=1", *options)
-    run_cli(tmp_path / "resumed", f"resume={tmp_path / 'first'}", *options)
+    # Tables come from DataLoader workers, as on the cluster. Their seeds come
+    # from the torch generator when the iterator is created, so it must be
+    # restored before that.
+    options = {"max_steps": 2, "eval_every_n_steps": 2}
 
-    def prior_stats(run):
-        metrics = pd.read_json(tmp_path / run / "metrics.jsonl", lines=True)
-        rows = metrics.dropna(subset=["prior/n_features"])
-        return rows.filter(like="prior/").head(4).to_numpy().tolist()
+    def first_tables(trainer_dir):
+        logged = metrics(trainer_dir).dropna(subset=["prior/n_features"])
+        return logged.filter(like="prior/").head(3).to_numpy().tolist()
 
-    # The resumed run continues with new tables, not the first run's again.
-    assert prior_stats("resumed") != prior_stats("first")
+    data = partial(tiny_data, num_workers=2, max_features=50)
+    run(tmp_path / "first", data=data(), experiment=options)
+    resumed = options | {"resume": str(tmp_path / "first"), "max_steps": 4}
+    run(tmp_path / "resumed", data=data(), experiment=resumed)
+
+    assert first_tables(tmp_path / "resumed") != first_tables(tmp_path / "first")
+
+
+def test_checkpoint_loads_with_weights_only(tmp_path):
+    run(tmp_path, "adamw_sf")
+    state = torch.load(
+        tmp_path / "checkpoints" / "last.ckpt", map_location="cpu", weights_only=True
+    )
+    assert state["global_step"] == 4
+    assert "eval_state_dict" in state and "RNGStateCallback" in state["callbacks"]
+
+
+def test_wandb_logger_disabled_mode(tmp_path, make_sample, monkeypatch):
+    monkeypatch.setenv("WANDB_SILENT", "true")
+    evaluator = partial(Evaluator, tables=[make_sample()])
+    logger = partial(WandbLogger, project="test", mode="disabled")
+    run(tmp_path, evaluator=evaluator, logger=logger)
+    assert (tmp_path / "metrics.csv").exists()
+
+
+def test_sigterm_saves_on_exception_checkpoint(tmp_path):
+    script = textwrap.dedent(
+        """
+        import sys
+        from functools import partial
+        import lightning as L
+        import torch
+        from tests.training.conftest import tiny_model
+        from tabicl_reproduction.data import load_data
+        from tabicl_reproduction.training.optim import constant_schedule
+        from tabicl_reproduction.training.train import Experiment, train
+
+        class Announce(torch.utils.data.IterableDataset):
+            def __iter__(self):
+                source = iter(load_data("prior", n_samples=64, max_features=4))
+                for i, table in enumerate(source):
+                    if i == 4:
+                        print("STARTED", flush=True)
+                    yield table
+
+        experiment = Experiment(
+            max_steps=100000, accum_steps=1, eval_every_n_steps=1000,
+            run_dir=sys.argv[1],
+        )
+        train(
+            experiment, tiny_model(), partial(torch.optim.AdamW, lr=1e-3),
+            constant_schedule,
+            torch.utils.data.DataLoader(Announce(), batch_size=None),
+            trainer=partial(
+                L.Trainer, accelerator="cpu", enable_progress_bar=False,
+                enable_model_summary=False,
+            ),
+        )
+        """
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", script, str(tmp_path)],
+        stdout=subprocess.PIPE, text=True, env=os.environ | {"PYTHONPATH": "."},
+    )  # fmt: skip
+    try:
+        assert process.stdout is not None
+        for line in process.stdout:
+            if line.strip() == "STARTED":
+                break
+        process.send_signal(signal.SIGTERM)
+        process.wait(timeout=60)
+    finally:
+        process.kill()
+
+    ckpt = tmp_path / "checkpoints" / "on_exception.ckpt"
+    assert ckpt.exists()
+    step = torch.load(ckpt, weights_only=True)["global_step"]
+    assert step >= 1
+    # A run directory resumes from it.
+    assert resolve_resume(str(tmp_path)) == str(ckpt)
+    trainer = run(
+        tmp_path / "resumed",
+        experiment={"max_steps": step + 2, "accum_steps": 1, "resume": str(tmp_path)},
+    )
+    assert trainer.global_step == step + 2
+
+
+def test_resolve_resume(tmp_path):
+    assert resolve_resume(None) is None
+    assert resolve_resume("some/file.ckpt") == "some/file.ckpt"
+    with pytest.raises(FileNotFoundError):
+        resolve_resume(str(tmp_path))
+    (tmp_path / "checkpoints").mkdir()
+    last = tmp_path / "checkpoints" / "last.ckpt"
+    exception = tmp_path / "checkpoints" / "on_exception.ckpt"
+    last.touch()
+    assert resolve_resume(str(tmp_path)) == str(last)
+    os.utime(last, (1, 1))
+    exception.touch()
+    assert resolve_resume(str(tmp_path)) == str(exception)
+
+
+def test_resolve_precision():
+    assert resolve_precision("fp32") == "32-true"
+    assert resolve_precision("bf16") == "bf16-mixed"
+    assert resolve_precision("auto") in ("32-true", "bf16-mixed")
+    assert resolve_precision("bf16-true") == "bf16-true"
+    with pytest.raises(ValueError, match="fp16"):
+        resolve_precision("16-mixed")

@@ -6,20 +6,61 @@ The model config must be the one the run was trained with.
 """
 
 import json
+import random
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
+import torch
 from ml_project_template.config import run
 from ml_project_template.utils import get_output_dir
+from torch import nn
 
 from tabicl_reproduction.model import NanoTabICLv2
-from tabicl_reproduction.training.checkpoint import load_model
 from tabicl_reproduction.training.configs import Run
 from tabicl_reproduction.training.evaluator import Evaluator
 from tabicl_reproduction.training.metrics import MetricsLogger
-from tabicl_reproduction.training.train import set_seed
 from tabicl_reproduction.training.trainer import select_device
+
+
+def set_seed(seed: int) -> None:
+    # Temporary: the old CLI below is rewritten together with the configs.
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+
+
+def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int:
+    """Load trained weights into model and return the step they were saved at.
+
+    path is a run directory, a Lightning .ckpt file or a legacy .pt file.
+    - Directory: checkpoints/<weights>.ckpt, else the legacy <weights>.pt.
+      weights is "best" or "last"; the legacy name "model" means "last".
+    - .ckpt: the averaged weights that schedule-free optimizers evaluate at
+      (eval_state_dict) if present, else the model's state_dict.
+    - .pt: {"model": state_dict, "step": step}, written by the old Trainer.
+    Needs no Trainer, so it also works for inference.
+    """
+    path = Path(path)
+    if path.is_dir():
+        name = "last" if weights == "model" else weights
+        ckpt = path / "checkpoints" / f"{name}.ckpt"
+        path = ckpt if ckpt.exists() else path / f"{weights}.pt"
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    if path.suffix != ".ckpt":
+        model.load_state_dict(state["model"])
+        return state["step"]
+    if "eval_state_dict" in state:
+        weights_state = state["eval_state_dict"]
+    else:
+        # The module keeps the model as an attribute, so Lightning prefixes its keys.
+        weights_state = {
+            key.removeprefix("model."): value
+            for key, value in state["state_dict"].items()
+        }
+    model.load_state_dict(weights_state)
+    return state["global_step"]
 
 
 def main(

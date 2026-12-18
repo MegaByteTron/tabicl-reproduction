@@ -1,6 +1,7 @@
 import pytest
 import torch
 from torch import nn
+from torch.utils.data import DataLoader, IterableDataset
 
 from tabicl_reproduction.data import TableSample
 from tabicl_reproduction.model import NanoTabICLv2
@@ -66,3 +67,27 @@ def tables(make_sample):
             yield make_sample()
 
     return stream
+
+
+class TableStream(IterableDataset):
+    """Tables from make_sample: endless, or n_tables of them."""
+
+    def __init__(self, make_sample, n_tables: int | None = None):
+        self.make_sample = make_sample
+        self.n_tables = n_tables
+
+    def __iter__(self):
+        count = 0
+        while self.n_tables is None or count < self.n_tables:
+            count += 1
+            yield self.make_sample()
+
+
+@pytest.fixture
+def table_loader(make_sample):
+    """DataLoader of single tables, as the training data is."""
+
+    def make(n_tables: int | None = None) -> DataLoader:
+        return DataLoader(TableStream(make_sample, n_tables), batch_size=None)
+
+    return make
