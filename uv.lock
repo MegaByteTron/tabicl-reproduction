@@ -1697,19 +1697,6 @@ wheels = [
 ]
 
 [[package]]
-name = "ml-project-template"
-version = "0.0.14"
-source = { git = "https://github.com/marvinsxtr/ml-project-template?rev=v0.0.21#45eeab17d53b518ed219e2db9009c829cb7640c3" }
-dependencies = [
-    { name = "hydra-zen" },
-    { name = "pydantic" },
-    { name = "pytest" },
-    { name = "python-dotenv" },
-    { name = "submitit" },
-    { name = "wandb" },
-]
-
-[[package]]
 name = "mpmath"
 version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3372,19 +3359,6 @@ wheels = [
 ]
 
 [[package]]
-name = "submitit"
-version = "1.5.4"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cloudpickle" },
-    { name = "typing-extensions" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/47/86/497018fb3b74e71bef45df82762b176e6b3d159f29941c20d2f141ec4096/submitit-1.5.4.tar.gz", hash = "sha256:7100848bd1cdda79c7196e54ee830793ae75fd7adde0c5bef738d72360a07508", size = 81538, upload-time = "2025-12-17T19:20:03.396Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ea/bb/711e1c2ebd18a21202c972dd5d5c8e09a921f2d3560e3a53d6350c808ab7/submitit-1.5.4-py3-none-any.whl", hash = "sha256:c26f3a7c8d4150eaf70b1da71e2023e9e9936c93e8342ed7db910f29158561c5", size = 76043, upload-time = "2025-12-17T19:20:01.941Z" },
-]
-
-[[package]]
 name = "sympy"
 version = "1.14.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3404,8 +3378,8 @@ dependencies = [
     { name = "hydra-zen" },
     { name = "lightning" },
     { name = "matplotlib" },
-    { name = "ml-project-template" },
     { name = "numpy" },
+    { name = "omegaconf" },
     { name = "openml" },
     { name = "pandas" },
     { name = "pyarrow" },
@@ -3434,8 +3408,8 @@ requires-dist = [
     { name = "hydra-zen", specifier = ">=0.17.2" },
     { name = "lightning", specifier = ">=2.6.6" },
     { name = "matplotlib", specifier = ">=3.11.2" },
-    { name = "ml-project-template", git = "https://github.com/marvinsxtr/ml-project-template?rev=v0.0.21" },
     { name = "numpy", specifier = ">=2.5.4" },
+    { name = "omegaconf", specifier = ">=2.3.1" },
     { name = "openml", specifier = ">=0.15.1" },
     { name = "pandas", specifier = ">=3.1.1" },
     { name = "pyarrow", specifier = ">=26.0.1" },

@@ -11,40 +11,46 @@ install them there and do not point them at it from your laptop.**
 
 - **SLURM** is the queue of the cluster. You do not run heavy code on the login
   node; you ask SLURM for a machine (a "job") and it starts your code when one is
-  free.
+  free. `sbatch <script>` submits a job.
 - **Partitions** are queues with a fixed time limit. A job is **killed** when it
   reaches the limit of its partition. Shorter partitions start sooner.
 - **Apptainer** runs our container image (Python, PyTorch, all dependencies).
   The image holds only the libraries. Our code is read from your `git clone`.
-- **submitit** (via the project template) turns
-  `python ... cfg/job=gpu_2h` into a SLURM submission, so no `.sh` files are needed.
+- **`cluster/train.sbatch`** is the one script that submits a training run. It asks
+  SLURM for one GPU, starts the container and runs `python -m scripts.train` with
+  the Hydra overrides you give it. Read it once; every line is commented.
 
 Run locally first: see
-[`training/README.md`](../src/tabicl_reproduction/training/README.md). Add
-`cfg/job=<preset>` to any of those commands to submit the same run to the cluster.
+[`training/README.md`](../src/tabicl_reproduction/training/README.md).
 
-## Partitions and presets
+## Partitions
 
-| Preset (`cfg/job=`) | Partition | Limit | GPU | CPUs |
-|---|---|---|---|---|
-| `test` | gpu-teaching-9m | 9 min | any | 4 |
-| `gpu_2h` | gpu-teaching-2h | 2 h | 40/80 GB, H100, H200 | 8 |
-| `gpu_5h` | gpu-teaching-5h | 5 h | 40/80 GB, H100, H200 | 8 |
-| `sweep` | gpu-teaching-2h | 2 h per worker | 40/80 GB, H100, H200 | 8 |
+| Partition | Limit | Use for |
+|---|---|---|
+| `gpu-teaching-9m` | 9 min | tests |
+| `gpu-teaching-2h` | 2 h | normal runs (the default of `train.sbatch`) |
+| `gpu-teaching-5h` | 5 h | longer runs |
 
 Students may only use the GPU-TEACHING partitions (2D, 2H, 5H, 7D, 9M); never
-submit to the other gpu-* partitions. There is no preset for gpu-teaching-2d
-and gpu-teaching-7d on purpose:
+submit to the other gpu-* partitions. 2D and 7D are not used here on purpose:
 queue times are long and a crash loses days.
 
-How to choose:
+There are no presets. You choose with `sbatch` flags in front of the script; they
+override the defaults written in `train.sbatch`:
 
-- Pick the shortest partition that fits. Short jobs start sooner.
-- Always try new code on `test` first.
-- Long training is a **chain** of `gpu-teaching-2h` / `gpu-teaching-5h` jobs. Each job saves a
-  checkpoint before its time runs out; start the next one with
-  `resume=<old run dir>` (the `outputs/...` folder printed when the first job was
-  submitted).
+```bash
+# 9 minutes, for tests
+sbatch --partition=gpu-teaching-9m --time=00:09:00 cluster/train.sbatch model=tiny
+# 5 hours
+sbatch --partition=gpu-teaching-5h --time=05:00:00 cluster/train.sbatch model=small
+# Only on big GPUs
+sbatch --constraint="80gb|40gb|h100|h200" cluster/train.sbatch model=small
+# More CPUs (the prior generation is CPU-bound; one prior worker per CPU)
+sbatch --cpus-per-task=16 cluster/train.sbatch model=small
+```
+
+Pick the shortest partition that fits. Always try new code on `gpu-teaching-9m`
+first. Long training is a **chain** of `2h` / `5h` jobs, see "Stopping and resuming".
 
 ## One-time setup
 
@@ -60,53 +66,42 @@ How to choose:
    WANDB_PROJECT=<project name>
    EOF
    ```
-   `.env` is git-ignored. Never commit it.
+   `.env` is git-ignored. Never commit it. `scripts/train.py` reads it from the
+   folder you start in.
 3. **Registry login.** Create a GitHub token at github.com/settings/tokens with
    `read:packages` and `write:packages`, then on the cluster:
    ```bash
    apptainer remote login --username <github user> docker://ghcr.io
    ```
    and paste the token as the password.
-4. **Passwordless ssh to the login node** (submitit calls `sbatch` from inside the
-   container through ssh). On the cluster:
-   ```bash
-   ssh-keygen -t ed25519 -C "your_email@example.com"
-   cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys
-   ssh $USER@$SLURM_CLUSTER_NAME exit    # must return without any prompt
-   ```
-5. **Build the image once** (on your laptop, in the repo): push a tag so GitHub
+4. **Build the image** (on your laptop, in the repo): push a tag so GitHub
    Actions builds and publishes it.
    ```bash
-   git tag v0.0.1 && git push --tags
+   git tag v0.0.2 && git push --tags
    ```
    Wait until the workflow in the repo's Actions tab is green. Make the package
    visible to the cluster (repo page -> Packages -> `tabicl-reproduction` ->
-   settings) or keep it private and use the login from step 3. Push a new tag
-   whenever `pyproject.toml` / `uv.lock` change.
-
-## Starting
-
-Get a shell inside the container (on a CPU node, no GPU needed for editing and
-checks):
-
-```bash
-srun --partition=cpu-2h --pty bash
-apptainer run --writable-tmpfs -B /home/space/datasets oras://ghcr.io/megabytetron/tabicl-reproduction:latest-sif /bin/bash
-cd tabicl-reproduction
-```
-
-The first run downloads the image and can take a few minutes. `-B` makes the
-cluster's shared datasets folder visible in the container; apptainer only
-mounts your home by default. Submitted jobs mount it on their own.
+   settings) or keep it private and use the login from step 3. **A new tag is
+   needed now**, because `lightning`, `hydra-zen` and `wandb` were added to the
+   dependencies; push a new tag whenever `pyproject.toml` / `uv.lock` change.
+5. **Log folder.** SLURM does not create the folder for job logs, and a job
+   with a missing log folder fails without any message. Once, in the repo:
+   ```bash
+   mkdir -p outputs/slurm
+   ```
 
 ### Benchmark data
 
 The OpenML datasets live in `/home/space/datasets/<dataset>`, readable by
 everyone (the code runs the equivalent of `chmod -R a+rX` on each dataset it
-downloads). Download them once from the container shell before the first run
-with an evaluator, so jobs don't spend their time limit downloading:
+downloads). Download them once before the first run with an evaluator, so jobs
+don't spend their time limit downloading. Get a shell inside the container (on a
+CPU node, no GPU needed):
 
 ```bash
+srun --partition=cpu-2h --pty bash
+apptainer run --writable-tmpfs -B /home/space/datasets oras://ghcr.io/megabytetron/tabicl-reproduction:latest-sif /bin/bash
+cd tabicl-reproduction
 python -c "
 from tabicl_reproduction.data.loader import default_data_dir
 from tabicl_reproduction.data.openml_tables import OpenMLDataset
@@ -116,112 +111,121 @@ print(d.data_dir, 'failures:', d.download_all())
 "
 ```
 
-Datasets already there are skipped. From this shell submit a job:
+The first start downloads the image and can take a few minutes. `-B` makes the
+shared datasets folder visible in the container; apptainer only mounts your home
+by default. Datasets already there are skipped. Leave with `exit` (twice).
+
+## Starting a run
+
+From the repo root on the login node (no container shell needed):
 
 ```bash
-python scripts/train.py model=small cfg/job=gpu_2h
+sbatch cluster/train.sbatch model=small
 ```
 
-Run commands from the repo root. The image finds our code through a relative
-`PYTHONPATH=src`. Evaluation works the same way:
-`python scripts/evaluate.py model=small checkpoint=<run dir> cfg/job=gpu_2h`.
-
-Without the container shell, `cluster/debug.sbatch` is a plain `sbatch` fallback
-(`mkdir -p logs && sbatch cluster/debug.sbatch model=small`).
-
-### One command: `bin/slurm-agent`
-
-Instead of the two steps above, run this from the repo root on the cluster:
+Everything after the script name is a Hydra override, the same as locally:
 
 ```bash
-bin/slurm-agent scripts/train.py model=small cfg/job=gpu_2h
+sbatch cluster/train.sbatch model=small optimizer=muon scheduler=warmup_cosine \
+  experiment.max_steps=5000 evaluator=tabpfn_val
 ```
 
-It starts a short allocation on `gpu-teaching-9m`, opens the container there and
-submits the job. It only runs **committed and pushed** code: each commit gets
-its own checkout under `.worktrees/<sha>` (delete old ones with
-`rm -rf .worktrees/<sha> && git worktree prune`), so you can keep editing while
-jobs run. Run outputs go to `outputs/<timestamp>-<sha>`. Settings via
-environment variables: `REF=<branch|sha>`, `IMAGE=oras://...:<tag>-sif`,
-`CPU_PART=<partition>`. From your laptop, `HOST=<cluster> bin/slurm-agent ...`
-does the same over ssh (the checkout must be at the same path under `$HOME`).
+To use another image version (variables written in front of `sbatch` reach the job):
 
-Despite its name, this is a plain shell script: type it yourself. Never let a
-coding agent run it.
+```bash
+IMAGE=oras://ghcr.io/megabytetron/tabicl-reproduction:v0.0.2-sif sbatch cluster/train.sbatch model=small
+```
+
+Run it from the repo root: the container starts in the folder you submit from and
+finds `configs/`, `scripts/` and `src/` there. `sbatch` prints `Submitted batch job
+<jobid>`.
+
+## Where the outputs go
+
+- The run folder `outputs/runs/<date>/<time>/` (path in the log) holds
+  `metrics.csv`, `checkpoints/{last,best,on_exception}.ckpt`, `.hydra/` (the
+  config) and `eval_datasets.jsonl`. Live curves are on W&B.
+- The SLURM log (everything the job prints) is `outputs/slurm/<jobid>.out`.
+
+## Stopping and resuming
+
+- **Time limit.** `train.sbatch` asks SLURM to send SIGTERM 3 minutes before the
+  limit. Lightning catches it and writes `checkpoints/on_exception.ckpt`; the job
+  then ends. At most the step in progress is lost.
+- **`scancel <jobid>`** also sends SIGTERM, so a cancelled run is saved the same way.
+- **Resume** with the same overrides plus the old run folder:
+  ```bash
+  sbatch cluster/train.sbatch model=small experiment.resume=outputs/runs/<date>/<time>
+  ```
+  The resume starts a new run folder and continues at the saved step. It picks the
+  newer of `on_exception.ckpt` and `last.ckpt`. `experiment.max_steps` is the
+  **total** number of steps, not "more steps": to continue a 1000-step run for
+  1000 more, set `experiment.max_steps=2000`.
+- A long training is a chain of such jobs: start, wait for the time limit, resume
+  from its run folder, repeat. The log shows when a job was stopped.
 
 ## Test order
 
 Do these in order; do not skip ahead.
 
-1. **Import check** (finishes in about a minute):
-
+1. **Import check** (about a minute):
    ```bash
-   python scripts/train.py cfg/job=test \
-     model=tiny '~evaluator' epochs=1 steps_per_epoch=2
+   sbatch --partition=gpu-teaching-9m --time=00:09:00 cluster/train.sbatch \
+     model=tiny experiment.max_steps=20
    ```
-
-   `~evaluator` skips the benchmark evaluation. The log must show the config,
-   `"device": "cuda"` in the run folder's `run.json`, and no import errors.
-2. **Time-limit test**: start a run that is too long for the 9 minutes of
-   `gpu-teaching-9m`, so SLURM has to stop it:
-
+   In `outputs/slurm/<jobid>.out` check for `GPU available: True` (Lightning's
+   header), `bf16-mixed` precision (on A100/H100/H200) and no import errors.
+2. **Time-limit test**: a run that is too long for the 9 minutes, so SLURM stops it:
    ```bash
-   python scripts/train.py cfg/job=test \
-     model=small '~evaluator' epochs=1000 steps_per_epoch=20 checkpoint_every_min=2
+   sbatch --partition=gpu-teaching-9m --time=00:09:00 cluster/train.sbatch \
+     model=tiny experiment.max_steps=1000000
    ```
-
-   SLURM sends SIGUSR2 to submitit's process, which passes it on to the
-   training and waits until it has saved. Near the end, the job's
-   `<jobid>_0_log.out` (in the submission folder) must show, in this order,
-   `Time limit: asking the training to stop and save.`,
-   `Received SIGUSR2, stopping after this step.` and `Stopped at step ...`.
-   `<jobid>_0_log.err` then says `Job not requeued because: checkpoint function
-   returned None.` That is expected: the job ends after the save and you resume
-   by hand. In the training run folder (`outputs/runs/...`), `run.json` must
-   have `"status": "stopped"` and `"signal": "SIGUSR2"`, the last
-   `metrics.jsonl` row `"event": "stopped"`, and `last.pt` must exist. If these
-   are missing, the training was killed before it could save: `last.pt` is then
-   only as recent as the last epoch or 2-minute save.
-   Then continue the run with `resume=<that run folder>` and check that the log
-   says `Resumed from ... at step ...`.
-3. **Short sweep** with `cfg/job=sweep`; check in W&B that both workers report
-   `eval/log_loss`.
-4. **Real runs** on `gpu_2h` / `gpu_5h`, chained with `resume=`.
+   After the job has ended, `outputs/runs/<date>/<time>/checkpoints/on_exception.ckpt`
+   must exist and the log must show the SIGTERM (a line like `Received SIGTERM`).
+   Then resume (same 9-minute flags, a larger `max_steps` than the step it reached)
+   with `experiment.resume=<that run folder>` and check that the first logged step
+   continues where the first run stopped. If `on_exception.ckpt` is missing, the
+   signal did not reach Python: tell your supervisor, do not start long runs.
+3. **Real runs** on `gpu-teaching-2h` / `5h`, chained with `experiment.resume=`.
 
 ## Monitoring
 
 ```bash
 squeue -u $USER          # your queued and running jobs
-scancel <jobid>          # cancel one job; the training saves last.pt first
+scancel <jobid>          # cancel one job; the run is saved first
                          # (scancel -u $USER cancels all)
 seff <jobid>             # after it ends: CPU/memory use and exit state
+tail -f outputs/slurm/<jobid>.out    # follow the log
 ```
 
-Logs: submitit writes `<jobid>_log.out` and `<jobid>_log.err` into the run's
-folder under `outputs/` (the path is printed when you submit). Hydra's config and
-training outputs are in the same run folder; live curves are on W&B.
+## Evaluation
+
+Score a run on the benchmark from the container shell (see "Benchmark data" for
+how to get one), in the repo root:
+
+```bash
+python -m scripts.evaluate model=small checkpoint=outputs/runs/<date>/<time>
+```
+
+Use the model config of the run. It writes `eval.json` to its own folder. Scoring
+with `tabicl_reproduction.score` is described in the top-level README.
 
 ## Troubleshooting
 
-- **Job dies after 5 minutes.** The template's default timeout is 5 minutes. All
-  presets here set their own time; if you write a new preset, set `timeout_min`.
-  Never set `slurm_params.time_hours`: submitit then crashes on the time-limit
-  signal, and the training is killed without saving.
-- **No `Stopped at step ...` at the end of the log, and `run.json` has no
-  `status`.** The training was killed before it could save. Look at the end of
-  `<jobid>_0_log.err` for the reason. `last.pt` is still there from the last
-  epoch, so `resume=` loses at most one epoch.
-- **Job ends exactly at the limit** (`seff` shows `TIMEOUT`). It was killed.
-  Resume it with `resume=<old run dir>` or pick a longer partition.
-- **`ModuleNotFoundError: tabicl_reproduction`.** You started from the wrong
-  folder. `cd` to the repo root and use the path
-  `scripts/train.py`.
+- **The job vanished and there is no log.** `outputs/slurm/` did not exist when you
+  submitted. `mkdir -p outputs/slurm` and submit again.
+- **`ModuleNotFoundError: configs` (or `scripts`).** You submitted from the wrong
+  folder. `cd` to the repo root; the script runs `python -m scripts.train`.
 - **A new dependency is missing.** The image only contains what was in
-  `pyproject.toml` when the tag was built. Update, push a new tag, wait for the
-  workflow, then run again (add `JOB_IMAGE=oras://...:<tag>-sif` to use a specific
+  `pyproject.toml` when the tag was built. Push a new tag, wait for the
+  workflow, then run again (`IMAGE=oras://...:<tag>-sif sbatch ...` uses a specific
   version).
-- **`ssh ... Permission denied` when submitting.** Redo the passwordless ssh step.
+- **Job ends exactly at the limit** (`seff` shows `TIMEOUT`). Look for
+  `on_exception.ckpt` and resume, or pick a longer partition. If there is none, the
+  job was killed before it could save; `last.ckpt` is then the newest checkpoint
+  (every 100 steps by default).
 - **No internet on the node / W&B hangs.** Use offline mode:
-  `cfg.wandb.mode=offline`, then upload later with `wandb sync <run dir>`.
+  `WANDB_MODE=offline sbatch cluster/train.sbatch ...`, then upload later with
+  `wandb sync <wandb run folder>` (the path is in the log).
 - **Disk.** `/home` has a 500 GB quota on shared storage. Avoid creating many small
   files (delete old `outputs/` folders and extra checkpoints).

@@ -1,39 +1,97 @@
 # Training
 
-Run from the repo root on your laptop. No SLURM, no W&B.
+One run is one Hydra-Zen config. Lightning does the training. Run from the repo
+root on your laptop: no SLURM, W&B is off unless you ask for it.
 
 ```bash
-# Smoke test (seconds): tiny model, no benchmark evaluation (the default)
-uv run python scripts/train.py \
-  model=tiny epochs=2 steps_per_epoch=3
+# Smoke test (seconds): tiny model on the CPU, no benchmark evaluation (the default)
+uv run python -m scripts.train model=tiny experiment.max_steps=10 trainer.accelerator=cpu
 
-# A real local run: small model, evaluation on tabpfn_val after every epoch
-uv run python scripts/train.py model=small evaluator=tabpfn_val epochs=5
+# A real local run: small model, evaluation on tabpfn_val every 100 steps
+uv run python -m scripts.train model=small evaluator=tabpfn_val experiment.max_steps=1000
 
 # Other choices
-uv run python scripts/train.py \
-  model=small optimizer=muon scheduler=warmup_cosine
+uv run python -m scripts.train model=small optimizer=muon scheduler=warmup_cosine
 
-# Continue a run from its folder
-uv run python scripts/train.py \
-  model=tiny epochs=4 steps_per_epoch=3 resume=<run dir>
+# Change single values, or any other Lightning Trainer argument with a leading +
+uv run python -m scripts.train optimizer.lr=5e-4 experiment.accum_steps=4 \
+  +trainer.log_every_n_steps=5
+
+# Continue a run from its folder (same overrides as before; max_steps is the total)
+uv run python -m scripts.train model=tiny experiment.max_steps=20 \
+  trainer.accelerator=cpu experiment.resume=<run dir>
 ```
 
-The run folder (printed as `Writing checkpoints and metrics to ...`, under
-`outputs/`) contains `metrics.jsonl`, `eval_datasets.jsonl`, `run.json`,
-`last.pt`, `best.pt` and `model.pt`. Read the metrics with
-`pandas.read_json("<run dir>/metrics.jsonl", lines=True)`.
+On the cluster use `sbatch cluster/train.sbatch <same overrides>` instead, see
+[`cluster/README.md`](../../../cluster/README.md).
 
-Every option, with defaults, output files and resume details: [USAGE.md](USAGE.md).
+## Config groups
+
+Pick one option per group with `group=name`; change a value with `group.key=value`.
+
+| Group | Options (default first) | What it is |
+|---|---|---|
+| `model` | `small`, `paper`, `tiny` | Size of NanoTabICLv2 (`tiny` only for smoke tests) |
+| `optimizer` | `adamw_sf`, `adamw`, `muon` | Schedule-free AdamW, AdamW, Muon + AdamW |
+| `scheduler` | `constant`, `warmup_cosine` | Learning-rate schedule |
+| `data` | `prior` | Synthetic tables from the prior (workers = `SLURM_CPUS_PER_TASK`, else 0) |
+| `evaluator` | `none`, `tabpfn_val` | Benchmark evaluation every `eval_every_n_steps` |
+| `trainer` | `default` | Lightning `Trainer` (accelerator, devices, precision `auto` = bf16 if the GPU can) |
+| `logger` | `wandb`, `none` | W&B on top of the CSV log; only active with `WANDB_MODE=online` (or `offline`) |
+| `experiment` | `default` | The run settings below |
+
+`experiment` fields (default): `name` (run), `seed` (0), `max_steps` (1000, the
+total number of optimizer steps), `accum_steps` (8), `clip_norm` (1.0),
+`max_bad_steps` (10), `eval_every_n_steps` (100), `log_every_n_steps` (10),
+`checkpoint_every_n_steps` (100), `resume` (none), `run_dir` (Hydra's output folder).
+
+## The run folder
+
+`outputs/runs/<date>/<time>/` (printed at the start) contains:
+
+- `metrics.csv`: all logged metrics (read it with `pandas.read_csv`)
+- `checkpoints/last.ckpt` (periodic), `best.ckpt` (best `eval/log_loss`, only with
+  an evaluator), `on_exception.ckpt` (SIGTERM, Ctrl-C or crash)
+- `eval_datasets.jsonl`: per-dataset scores at every evaluation
+- `.hydra/`: the config of the run; `hparams.yaml`: the resolved config
+
+## Resume
+
+`experiment.resume=<run dir>` starts a **new** run folder and continues from the
+newer of `on_exception.ckpt` and `last.ckpt` of the old one (a `.ckpt` file also
+works). Keep the other overrides the same; `experiment.max_steps` is the total, so
+to train 500 more steps after 1000, set `experiment.max_steps=1500`.
 
 ## Evaluation
 
-Score saved weights on the benchmark, without training. Use the same model
-config as the run (`model=small`); `weights=best` (default) or `weights=model`:
+Score saved weights on the benchmark without training. Use the model config of the
+run; `weights=best` (default) or `weights=last`:
 
 ```bash
-uv run python scripts/evaluate.py model=small checkpoint=<run dir>
+uv run python -m scripts.evaluate model=small checkpoint=<run dir>
 ```
 
 It writes `eval.json` (summary and one row per dataset) to its own run folder.
-`cfg/job=<preset>` submits it to the cluster like training.
+Old run folders (`best.pt`, `model.pt`) still load.
+
+## How it fits together
+
+- `configs/` (Hydra-Zen) describes a run; `configs/store.py` registers the options.
+- `scripts/train.py` loads `.env`, composes the config and calls `train()`.
+- `training/train.py` `train()` builds the `TabICLModule` (`module.py`), the
+  callbacks (`callbacks.py`) and the loggers, and runs Lightning's `fit`.
+- On SLURM, `cluster/train.sbatch` runs the same command in the container.
+
+## Behavior notes
+
+- `accum_steps` is the number of tables per optimizer step; each table is its own
+  forward pass. One Lightning "epoch" is one `eval_every_n_steps` interval.
+- A step with a non-finite gradient (or only non-finite losses) is skipped, but it
+  still counts as a step; `max_bad_steps` skips in a row abort the run.
+- With schedule-free optimizers the evaluated weights are the averaged ones; they
+  are stored as `eval_state_dict` in each checkpoint and used by evaluation.
+- The RNG states (python, numpy, torch, CUDA) and the counters are restored.
+- The position of the prior's `IterableDataset` stream is not restored, so a resumed
+  run is deterministic but not identical to an uninterrupted one.
+- A stop (SIGTERM) happens in the middle of a step: at most one partly accumulated
+  step is lost.

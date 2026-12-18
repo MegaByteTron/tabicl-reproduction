@@ -63,7 +63,7 @@ jobs:
         env:
           VERSION: ${{ github.ref_name }}
         # Log in first: new ghcr.io packages are private, so even pulling the
-        # image we just pushed needs credentials (same order as the template).
+        # image we just pushed needs credentials.
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | apptainer registry login \
             --username "${{ github.actor }}" --password-stdin "docker://${REGISTRY}"

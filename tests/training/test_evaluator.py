@@ -3,7 +3,6 @@ import math
 import numpy as np
 import pytest
 import torch
-from hydra_zen.third_party.pydantic import pydantic_parser
 
 from tabicl_reproduction.data import TableSample
 from tabicl_reproduction.training import Evaluator
@@ -44,9 +43,9 @@ def make_table():
     )
 
 
-def test_evaluates_twice_under_the_cli_parser():
-    # The CLI instantiates every config through this parser.
-    evaluator = pydantic_parser(Evaluator)(tiny_model(), "cpu", tables=Tables())
+def test_evaluates_twice_with_a_reiterable_table_source():
+    # The config builds a DataLoader, which can be iterated again (not a list).
+    evaluator = Evaluator(tiny_model(), "cpu", tables=Tables())
     assert evaluator.evaluate()["summary"]["n_datasets"] == 1
     assert evaluator.evaluate()["summary"]["n_datasets"] == 1
 

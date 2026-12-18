@@ -139,15 +139,15 @@ A finished training run is scored on the same tables, with the same code:
 
 ```bash
 uv run python -m tabicl_reproduction.score <run dir> --limit 5    # quick test
-uv run python -m tabicl_reproduction.score <run dir>              # best.pt
-uv run python -m tabicl_reproduction.score <run dir> --weights model  # final weights
+uv run python -m tabicl_reproduction.score <run dir>              # checkpoints/best.ckpt
+uv run python -m tabicl_reproduction.score <run dir> --weights last   # last weights
 ```
 
-This writes `results/tabicl_best.csv` (or `tabicl_model.csv`) and updates
+This writes `results/tabicl_best.csv` (or `tabicl_last.csv`) and updates
 `results/summary.txt`. Each prediction is the average over 8 column orders,
 because the model depends on the order of the columns. Run it from the repo
 root (locally, or in the container shell on the cluster), not as a SLURM job:
-a job runs in a temporary copy of the repo, so `results/` would be lost. On a
+the results are written to `results/` of your checkout. On a
 GPU, add `--device cuda`.
 
 ## Updates

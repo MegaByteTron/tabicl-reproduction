@@ -1,16 +1,9 @@
 FROM python:3.13-slim AS linux-base
 
-# Utilities (git is needed for the commit hash stored in each run's config)
+# Utilities (git is needed for the commit hash that W&B records for each run)
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends build-essential \
-    sudo curl git htop less rsync screen vim nano wget ca-certificates openssh-client zsh procps psmisc \
+    sudo curl git htop less rsync screen vim nano wget ca-certificates zsh procps psmisc \
     jq gfortran pkg-config
-
-# Slurm: wrappers that run the real commands on the login node over ssh, so
-# submitit can call sbatch from inside the container
-RUN COMMANDS="sacct sacctmgr salloc sattach sbatch sbcast scancel scontrol sdiag sgather sinfo smap sprio squeue sreport srun sshare sstat strigger sview" \
-    && for CMD in $COMMANDS; do echo '#!/bin/bash' > "/usr/local/bin/$CMD" \
-    && echo 'ssh $USER@$SLURM_CLUSTER_NAME -t "cd $PWD; . ~/.zshrc 2>/dev/null || . ~/.bashrc 2>/dev/null; bash -lc '\'$CMD \$@\''"' >> "/usr/local/bin/$CMD" \
-    && chmod +x "/usr/local/bin/$CMD"; done
 
 # Non-root user
 RUN useradd -m -s /bin/bash devuser
@@ -26,12 +19,11 @@ ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 ENV UV_PYTHON=python3.13
 ENV PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
-# Only the dependencies are installed in the image, not our package (it lives in
-# src/ and is edited on the cluster). A relative "src" resolves against the
-# working directory, which Apptainer sets to the checkout the job is started in,
-# so the checkout's code is always the one that runs. "/srv/repo/src" covers the
-# JOB_REPO bind mount (-B $JOB_REPO:/srv/repo --pwd /srv/repo) set by the template.
-ENV PYTHONPATH="src:/srv/repo/src:$PYTHONPATH"
+# The image only holds the dependencies, not our code. The code comes from the
+# checkout the job is started in: a relative "src" resolves against the working
+# directory, which Apptainer sets to that checkout. From the repo root,
+# "python -m scripts.train" also finds configs/ and scripts/ through the cwd.
+ENV PYTHONPATH="src:$PYTHONPATH"
 
 # Install uv
 COPY --from=ghcr.io/astral-sh/uv:0.13.6 /uv /usr/local/bin/uv
