@@ -1,12 +1,23 @@
 import math
+import sys
 
 import numpy as np
 import pandas as pd
 import pytest
 import torch
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.preprocessing import StandardScaler
 
-from tabicl_reproduction.baselines import BASELINES, run_all, run_baselines, summarize
-from tabicl_reproduction.data import TableSample
+from tabicl_reproduction import baselines
+from tabicl_reproduction.baselines import (
+    BASELINES,
+    _with_preprocessing,
+    run_all,
+    run_baselines,
+    summarize,
+)
+from tabicl_reproduction.data import BENCHMARKS, TableSample
+from tabicl_reproduction.data.openml_tables import _write_parquet
 from tabicl_reproduction.prior_val import save_prior_tables
 from tabicl_reproduction.results import COLUMNS, load_results
 
@@ -56,9 +67,10 @@ class WrongShape:
 
 
 def test_failing_model_is_skipped(tmp_path):
-    run_baselines(
+    failures = run_baselines(
         [make_table(0)], tmp_path, source="prior_val", baselines={"broken": Broken}
     )
+    assert failures == 1
     row = load_results(tmp_path / "broken.csv").iloc[0]
     assert row["status"] == "skipped" and row["error"] == "RuntimeError: cannot fit"
 
@@ -157,3 +169,112 @@ def test_full_run_refuses_a_small_test_set(tmp_path, monkeypatch):
     save_prior_tables(tmp_path / "prior_val", n_tables=2)
     with pytest.raises(SystemExit, match="has 2 tables, the full run needs 1600"):
         run_all(tmp_path / "results")
+
+
+@pytest.mark.parametrize("scale", [False, True])
+def test_preprocessing_keeps_missing_and_unseen_distinct(scale):
+    table = TableSample(
+        torch.tensor([[10, 4], [20, 7], [30, 4], [40, 7.0]]),
+        torch.tensor([0, 1, 0, 1]),
+        torch.tensor([[20, -1], [1e6, -2.0]]),
+        torch.tensor([0, 1]),
+        categorical_features=((1, -1),),
+    )
+    pipeline = _with_preprocessing(
+        BASELINES["logistic_regression"](), table, scale=scale
+    )
+    pipeline.fit(table.X_train.numpy(), table.y_train.numpy())
+    prep = pipeline[0]
+    np.testing.assert_array_equal(
+        prep.named_transformers_["categorical"].categories_[0], [-1, 4, 7]
+    )
+    transformed_train = prep.transform(table.X_train.numpy())
+    transformed_test = prep.transform(table.X_test.numpy())
+    np.testing.assert_array_equal(transformed_test[:, :3], [[1, 0, 0], [0, 0, 0]])
+    np.testing.assert_array_equal(
+        transformed_train[:, :3], [[0, 1, 0], [0, 0, 1], [0, 1, 0], [0, 0, 1]]
+    )
+    if scale:
+        assert prep.named_transformers_["remainder"].mean_.tolist() == [25]
+        assert transformed_train[:, 3].mean() == pytest.approx(0, abs=1e-7)
+    else:
+        np.testing.assert_array_equal(transformed_train[:, 3], [10, 20, 30, 40])
+
+
+@pytest.mark.parametrize(
+    "name", ["knn", "logistic_regression", "random_forest", "hist_gradient_boosting"]
+)
+def test_prior_estimator_keeps_legacy_preprocessing(name):
+    model = BASELINES[name]()
+    pipeline = _with_preprocessing(
+        model,
+        make_table(1),
+        scale=name
+        in {
+            "knn",
+            "logistic_regression",
+        },
+    )
+    if name in {"knn", "logistic_regression"}:
+        assert isinstance(pipeline[0], StandardScaler)
+        assert pipeline[1] is model
+    else:
+        assert pipeline is model
+
+
+@pytest.fixture
+def openml_cli(tmp_path, monkeypatch):
+    root = tmp_path / "data"
+    folder = root / "mixed"
+    folder.mkdir(parents=True)
+    _write_parquet(
+        pd.DataFrame({"n": range(40), "c": [4, 7, None, 4] * 10}),
+        folder / "features.parquet",
+        categorical_columns=["c"],
+    )
+    pd.DataFrame({"target": [0, 0, 1, 1] * 10}).to_parquet(folder / "target.parquet")
+    monkeypatch.setitem(BENCHMARKS, "tabpfn_val", {"mixed": 31})
+    monkeypatch.setenv("TABICL_DATASETS_DIR", str(root))
+    out = tmp_path / "results"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["baselines", "--source", "tabpfn_val", "--limit", "1", "--out", str(out)],
+    )
+    return out
+
+
+def test_tabpfn_only_cli_preserves_results_and_fits_dense_histogram_model(
+    openml_cli, monkeypatch
+):
+    fitted_shapes = []
+
+    class DenseHistGradientBoosting(HistGradientBoostingClassifier):
+        def fit(self, X, y, **kwargs):
+            assert isinstance(X, np.ndarray)
+            fitted_shapes.append(X.shape)
+            return super().fit(X, y, **kwargs)
+
+    monkeypatch.setitem(BASELINES, "hist_gradient_boosting", DenseHistGradientBoosting)
+    baselines.main()
+    rows = load_results(openml_cli / "*.csv")
+    assert fitted_shapes == [(32, 4), (32, 4)]
+    assert list(rows.columns) == list(COLUMNS)
+    assert set(rows["model"]) == set(BASELINES)
+    assert set(rows["source"]) == {"tabpfn_val"}
+    assert set(rows["table_id"]) == {"31"}
+    assert set(rows["status"]) == {"ok"}
+    assert set(rows["n_features"]) == {2}
+    for _, model_rows in rows.groupby("model"):
+        assert model_rows["split_seed"].tolist() == [0, 1]
+    assert (openml_cli / "summary.txt").is_file()
+
+
+def test_tabpfn_only_cli_reports_model_failures(openml_cli, monkeypatch, caplog):
+    monkeypatch.setitem(BASELINES, "hist_gradient_boosting", Broken)
+    with pytest.raises(SystemExit, match="2 OpenML baseline failures"):
+        baselines.main()
+    rows = load_results(openml_cli / "hist_gradient_boosting.csv")
+    assert rows["status"].tolist() == ["skipped", "skipped"]
+    assert rows["error"].tolist() == ["RuntimeError: cannot fit"] * 2
+    assert "tabpfn_val 31 (split 1)" in caplog.text

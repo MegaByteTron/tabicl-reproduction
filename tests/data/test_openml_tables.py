@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 
 import openml
 import pandas as pd
@@ -7,6 +8,8 @@ import torch
 
 from tabicl_reproduction.data import OpenMLDataset
 from tabicl_reproduction.data.benchmarks import TARGET_OVERRIDES
+from tabicl_reproduction.data.openml_tables import _write_parquet
+from tabicl_reproduction.data.preprocessing import encode_labels, split_indices
 
 FAKE = {"fake_dataset": 1}  # the dataset written by the cached_dataset fixture
 
@@ -52,18 +55,19 @@ def test_openml_missing_cache_raises(tmp_path):
 
 class FakeOpenMLDataset:
     default_target_attribute = "label"
+    features = {}
 
     def get_data(self, target, dataset_format):
         X = pd.DataFrame({"a": [1.0, 2.0, 3.0, 4.0], "b": ["x", "y", "x", "y"]})
         y = pd.Series(["p", "q", "p", "q"], name=target)
-        return X, y, None, None
+        return X, y, [False, True], list(X.columns)
 
 
 @pytest.fixture
 def fake_openml(monkeypatch):
     calls = []
 
-    def get_dataset(dataset_id):
+    def get_dataset(dataset_id, **kwargs):
         calls.append(dataset_id)
         return FakeOpenMLDataset()
 
@@ -106,7 +110,7 @@ def test_download_reports_multi_target_dataset(tmp_path, monkeypatch):
         name = "birds"
         default_target_attribute = "a,b"
 
-    def get_dataset(dataset_id):
+    def get_dataset(dataset_id, **kwargs):
         return MultiTarget() if dataset_id == 7 else FakeOpenMLDataset()
 
     monkeypatch.setattr(openml.datasets, "get_dataset", get_dataset)
@@ -123,20 +127,45 @@ def test_download_uses_target_override(tmp_path, monkeypatch):
     class MultiLabel(FakeOpenMLDataset):
         name = "birds"
         default_target_attribute = "a,b"
+        features = {1: SimpleNamespace(name="c", data_type="nominal")}
 
         def get_data(self, target, dataset_format):
-            X = pd.DataFrame({"a": [0, 1, 0, 1], "b": [1, 1, 0, 0], "c": [0.5] * 4})
-            return X.drop(columns=target), X[target], None, None
+            X = pd.DataFrame(
+                {
+                    "count": [0, 1, 0, 1],
+                    "a": [0, 1, 0, 1],
+                    "b": [1, 1, 0, 0],
+                    "c": [11, 12, 11, 12],
+                    "d": [21, 22, 21, 22],
+                }
+            )
+            features = X.drop(columns=target)
+            return (
+                features,
+                X[[target]],
+                [False, True, False, True],
+                list(features.columns),
+            )
 
-    monkeypatch.setattr(openml.datasets, "get_dataset", lambda _: MultiLabel())
+    monkeypatch.setattr(openml.datasets, "get_dataset", lambda *a, **kw: MultiLabel())
     monkeypatch.setitem(TARGET_OVERRIDES, 7, "a")
-    failures = OpenMLDataset(datasets={"seven": 7}, data_dir=tmp_path).download_all()
+    ds = OpenMLDataset(datasets={"seven": 7}, data_dir=tmp_path)
+    failures = ds.download_all()
 
     assert failures == {}
     features = pd.read_parquet(tmp_path / "seven" / "features.parquet")
     target = pd.read_parquet(tmp_path / "seven" / "target.parquet")["target"]
-    assert list(features.columns) == ["c"]  # the other label "b" is not a feature
+    assert list(features.columns) == ["count", "c", "d"]
     assert target.tolist() == [0, 1, 0, 1]
+
+    def unexpected_lookup(*args, **kwargs):
+        pytest.fail("new parquet cache already contains categorical metadata")
+
+    monkeypatch.setattr(openml.datasets, "get_dataset", unexpected_lookup)
+    sample = ds.load("seven")
+    assert sample.categorical_features == ((1, -1), (2, -1))
+    assert set(sample.X_train[:, 1].tolist()) <= {11, 12}
+    assert set(sample.X_train[:, 2].tolist()) <= {21, 22}
 
 
 def test_openml_split_seed(cached_dataset):
@@ -150,3 +179,86 @@ def test_openml_split_seed(cached_dataset):
     # ...and split_seed=0 keeps the original split (seed 42 + dataset id).
     assert torch.equal(test_rows(split_seed=0), test_rows())
     assert torch.equal(test_rows(split_seed=1), test_rows(seed=42 + 100_000))
+
+
+def test_legacy_cache_recovers_integer_categories_and_keeps_split_protocol(
+    tmp_path, monkeypatch
+):
+    folder = tmp_path / "fake_dataset"
+    folder.mkdir()
+    n_rows = 3000
+    y = pd.Series(["z", "a", "m"] * (n_rows // 3), name="target")
+    y.iloc[-1] = None
+    y.to_frame().to_parquet(folder / "target.parquet")
+    labels = torch.tensor(pd.factorize(y.dropna())[0])
+    splits = [
+        split_indices(labels, 2048, 600, seed=43 + 100_000 * split_seed)
+        for split_seed in (0, 1)
+    ]
+    train, test = splits[0]
+    X = pd.DataFrame(
+        {
+            "row_id": range(n_rows),
+            "integer_category": pd.array([-1, -2, 15] * (n_rows // 3), dtype="Int64"),
+            "numeric": pd.array([2, 4, 6] * (n_rows // 3), dtype="Int64"),
+            "parquet_category": pd.Categorical([70, 80] * (n_rows // 2)),
+        }
+    )
+    # -3 and -4 would collide with the reserved codes if looked up after
+    # replacing nulls or casting to the tensor's dtype.
+    X.loc[test[:3].tolist(), "integer_category"] = [None, -3, -4]
+    X.loc[test[0].item(), "numeric"] = None
+    X.to_parquet(folder / "features.parquet")
+
+    calls = []
+
+    def metadata_only(dataset_id, **kwargs):
+        calls.append(dataset_id)
+        assert kwargs == {"download_data": False, "download_features_meta_data": True}
+        return SimpleNamespace(
+            features={
+                3: SimpleNamespace(name="numeric", data_type="numeric"),
+                1: SimpleNamespace(name="target", data_type="nominal"),
+                2: SimpleNamespace(name="integer_category", data_type="nominal"),
+            }
+        )
+
+    monkeypatch.setattr(openml.datasets, "get_dataset", metadata_only)
+    for seed, (train, test) in enumerate(splits):
+        sample = OpenMLDataset(FAKE, tmp_path, download=False, split_seed=seed).load(
+            "fake_dataset"
+        )
+        assert len(sample.X_train) == 2048
+        assert sample.X_train[:, 0].tolist() == train.tolist()
+        assert sample.X_test[:, 0].tolist() == test.tolist()
+        expected_train, expected_test = encode_labels(labels[train], labels[test])
+        assert torch.equal(sample.y_train, expected_train)
+        assert torch.equal(sample.y_test, expected_test)
+        assert [index for index, _ in sample.categorical_features] == [1, 3]
+        if seed == 0:
+            assert sample.categorical_features == ((1, -3), (3, -1))
+            assert set(sample.X_train[:, 1].tolist()) == {-2, -1, 15}
+            assert sample.X_test[:3, 1].tolist() == [-3, -4, -4]
+            assert sample.X_test[0, 2] == pytest.approx(
+                X.iloc[train.tolist(), 2].mean()
+            )
+            assert set(sample.X_train[:, 3].tolist()) == {70, 80}
+    assert calls == [1, 1]
+
+
+def test_held_out_values_do_not_change_openml_training_features(cached_dataset):
+    features_path = cached_dataset / "fake_dataset" / "features.parquet"
+    ds = OpenMLDataset(FAKE, cached_dataset, download=False)
+    X, y = ds._load_dataset("fake_dataset")
+    _, test = split_indices(torch.tensor(pd.factorize(y)[0]), 32, 8, seed=43)
+    before = ds.load("fake_dataset")
+
+    # A held-out-only level that would sort before every training category.
+    X.iloc[test.tolist(), 1] = "a"
+    X.iloc[test.tolist(), 0] = 1e6
+    _write_parquet(X, features_path, categorical_columns=["b"])
+    after = ds.load("fake_dataset")
+
+    assert torch.equal(before.X_train, after.X_train)
+    assert torch.equal(before.y_train, after.y_train)
+    assert after.X_test[:, 1].tolist() == [-2] * 8
