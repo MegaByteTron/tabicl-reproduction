@@ -3,11 +3,15 @@ from functools import partial
 
 import pandas as pd
 import pytest
-from hydra_zen import launch, store, zen
+import torch
+from hydra_zen import instantiate, launch, load_from_yaml, store, zen
 from hydra_zen.third_party.pydantic import pydantic_parser
 from ml_project_template.config import pre_call
 
-from tabicl_reproduction.training import stores  # noqa: F401  (registers configs)
+from tabicl_reproduction.training import (
+    load_model,
+    stores,  # noqa: F401  (registers configs)
+)
 from tabicl_reproduction.training.train import main, set_seed
 
 TINY_RUN = [
@@ -54,6 +58,16 @@ def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):
     assert (tmp_path / ".hydra" / "config.yaml").exists()
     info = json.loads((tmp_path / "run.json").read_text())
     assert info["seed"] == 0 and info["status"] == "finished" and info["epoch"] == 2
+
+
+def test_cli_turns_qassmax_off(tmp_path):
+    run_cli(tmp_path, "model.qassmax=false", "epochs=1", "steps_per_epoch=1")
+    config = load_from_yaml(tmp_path / ".hydra" / "config.yaml")
+    assert config.model.qassmax is False
+    weights = torch.load(tmp_path / "model.pt", weights_only=True)["model"]
+    assert not any("ssmax_layer" in name for name in weights)
+    # The scoring path: rebuild the model from the saved config, then load.
+    assert load_model(instantiate(config.model), tmp_path, "model") == 1
 
 
 def test_cli_resume(tmp_path):
