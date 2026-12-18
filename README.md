@@ -126,6 +126,31 @@ uv run python -m tabicl_reproduction.baselines          # full run + summary
 cluster), so every model is scored on the same tables.
 `load_data("tabpfn_val", split_seed=1)` gives a second train/test split.
 
+For the OpenML baselines alone, run from the repo root with a fresh output
+directory. Both commands score split seeds 0 and 1, with at most 2,048
+training rows per dataset. The smoke command uses the first 20 datasets.
+
+```bash
+uv run python -m tabicl_reproduction.baselines --source tabpfn_val --limit 20 --out results_ms2_tabpfn_smoke
+uv run python -m tabicl_reproduction.baselines --source tabpfn_val --out results_ms2_tabpfn
+```
+
+The cache holds `<dataset>/features.parquet` and `<dataset>/target.parquet`
+under `TABICL_DATASETS_DIR` when set, `.cache/datasets` locally, or
+`/home/space/datasets` in a SLURM job. The runner downloads missing datasets.
+New cache entries include categorical column names. Legacy entries without
+that list need access to the OpenML feature metadata, which OpenML can also
+serve from its local metadata cache.
+
+On OpenML, each baseline fits its preprocessing on the training rows of each
+split. Missing categorical values have their own one-hot indicator. Unseen
+categories produce an all-zero block. Numeric nulls use the training mean,
+and only k-NN and logistic regression scale the numeric columns. All four
+estimators receive dense input. TabICL continues to use integer codes, and
+the results report the original feature count. OpenML fit or prediction
+errors are logged, recorded as skipped rows, and give the command a failing
+exit status.
+
 To share the tables, copy the folder to the cluster and make it readable:
 
 ```bash

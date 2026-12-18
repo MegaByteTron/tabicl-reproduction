@@ -7,6 +7,8 @@ import torch
 from tabicl_reproduction.model import NanoTabICLv2
 from tabicl_reproduction.training import Checkpointer, load_model
 
+from .conftest import tiny_model
+
 
 def test_resume_continues_the_run(make_trainer, tables, tmp_path):
     trainer = make_trainer()
@@ -92,3 +94,17 @@ def test_weights_load_only_into_the_same_qassmax_setting(tmp_path, use_qassmax):
     torch.testing.assert_close(same.state_dict(), saved.state_dict())
     with pytest.raises(RuntimeError, match="ssmax_layer"):
         load_model(make(not use_qassmax), tmp_path, "model")
+
+
+@pytest.mark.parametrize("use_target_aware_embedding", [True, False])
+def test_weights_load_only_into_the_same_target_embedding_setting(
+    tmp_path, use_target_aware_embedding
+):
+    saved = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
+    torch.save({"model": saved.state_dict(), "step": 5}, tmp_path / "model.pt")
+    same = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
+    assert load_model(same, tmp_path, "model") == 5
+    # The other setting has (or lacks) y_embed_in, so strict loading fails.
+    other = tiny_model(use_target_aware_embedding=not use_target_aware_embedding)
+    with pytest.raises(RuntimeError, match="y_embed_in"):
+        load_model(other, tmp_path, "model")

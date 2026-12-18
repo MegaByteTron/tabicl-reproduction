@@ -10,6 +10,8 @@ From the repo root, after `uv run python -m tabicl_reproduction.prior_val`:
     uv run python -m tabicl_reproduction.baselines              # full run
     uv run python -m tabicl_reproduction.baselines --summary    # summary only
 
+Use `--source tabpfn_val` to run both OpenML splits without the saved prior.
+
 The full run scores tabpfn_val (2 splits) and the saved prior tables, writes
 results/<baseline>.csv, then prints the summary and saves results/summary.txt.
 """
@@ -25,12 +27,13 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
@@ -48,13 +51,38 @@ log = logging.getLogger(__name__)
 
 # Each entry makes a new, unfitted model (anything with fit and predict_proba).
 BASELINES: dict[str, Callable[[], Any]] = {
-    "knn": lambda: make_pipeline(StandardScaler(), KNeighborsClassifier()),
-    "logistic_regression": lambda: make_pipeline(
-        StandardScaler(), LogisticRegression(random_state=0)
-    ),
+    "knn": KNeighborsClassifier,
+    "logistic_regression": lambda: LogisticRegression(random_state=0),
     "random_forest": lambda: RandomForestClassifier(random_state=0),
     "hist_gradient_boosting": lambda: HistGradientBoostingClassifier(random_state=0),
 }
+SCALED_BASELINES = {"knn", "logistic_regression"}
+
+
+def _with_preprocessing(model: Any, table: TableSample, *, scale: bool) -> Any:
+    if not table.categorical_features:
+        return make_pipeline(StandardScaler(), model) if scale else model
+
+    # Reserve the missing level even on splits with no missing training rows.
+    # Every other level must come from the training rows.
+    categories = [
+        sorted(set(table.X_train[:, column].tolist()) | {missing_code})
+        for column, missing_code in table.categorical_features
+    ]
+    encoder = OneHotEncoder(
+        categories=categories, handle_unknown="ignore", sparse_output=False
+    )
+    preprocessor = ColumnTransformer(
+        [
+            (
+                "categorical",
+                encoder,
+                [column for column, _ in table.categorical_features],
+            )
+        ],
+        remainder=StandardScaler() if scale else "passthrough",
+    )
+    return make_pipeline(preprocessor, model)
 
 
 def run_baselines(
@@ -65,15 +93,17 @@ def run_baselines(
     split_seed: int = 0,
     data_version: str | None = None,
     baselines: dict[str, Callable[[], Any]] = BASELINES,
-) -> None:
+) -> int:
     """Fit a new model of each baseline on every table and save its scores.
 
     Writes one CSV per baseline, out_dir/<name>.csv, with one row per table.
+    Returns the number of models that raised during fit or prediction.
     """
     writers = {
         name: ResultsWriter(Path(out_dir) / f"{name}.csv", model=name)
         for name in baselines
     }
+    failures = 0
     for table in tables:
         table_id = make_table_id(source, table.dataset_id)
         info = {
@@ -97,17 +127,28 @@ def run_baselines(
         )
         for name, make_model in baselines.items():
             start = time.perf_counter()
-            # Only fit and predict are guarded: an error in our own code
-            # below must not be hidden as a "skipped" table.
+            # Keep results validation outside the fit/predict error handler.
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", ConvergenceWarning)
-                    proba = make_model().fit(X_train, y_train).predict_proba(X_test)
+                    model = _with_preprocessing(
+                        make_model(), table, scale=name in SCALED_BASELINES
+                    )
+                    proba = model.fit(X_train, y_train).predict_proba(X_test)
             except Exception as error:
-                log.warning("%s failed on %s %s: %r", name, source, table_id, error)
+                failures += 1
+                log.warning(
+                    "%s failed on %s %s (split %s): %r",
+                    name,
+                    source,
+                    table_id,
+                    split_seed,
+                    error,
+                )
                 writers[name].skip(table, f"{type(error).__name__}: {error}", **info)
                 continue
             writers[name].add(table, proba, time_s=time.perf_counter() - start, **info)
+    return failures
 
 
 def summarize(df: pd.DataFrame) -> pd.DataFrame:
@@ -141,25 +182,29 @@ def summarize(df: pd.DataFrame) -> pd.DataFrame:
 
 def result_tables(
     limit: int | None = None,
+    *,
+    source: str = "all",
 ) -> Iterator[tuple[dict[str, Any], Iterable[TableSample]]]:
     """The tables every model is scored on: tabpfn_val (2 splits), then prior_val.
 
     Yields (info, tables) per source and split. info has the source, split_seed
     and data_version for the results CSV; tables shows a progress bar.
     """
-    prior_dir = default_data_dir() / "prior_val"
-    if not (prior_dir / "meta.json").exists():
-        raise SystemExit(
-            f"No complete prior tables in {prior_dir}; delete the folder if it "
-            "exists and run: python -m tabicl_reproduction.prior_val"
-        )
-    meta = json.loads((prior_dir / "meta.json").read_text())
-    if limit is None and meta["n_tables"] != N_TABLES:
-        # e.g. a small test set left over from trying the command out
-        raise SystemExit(
-            f"{prior_dir} has {meta['n_tables']} tables, the full run needs "
-            f"{N_TABLES}; delete it and run: python -m tabicl_reproduction.prior_val"
-        )
+    prior = None
+    if source == "all":
+        prior_dir = default_data_dir() / "prior_val"
+        if not (prior_dir / "meta.json").exists():
+            raise SystemExit(
+                f"No complete prior tables in {prior_dir}; delete the folder if it "
+                "exists and run: python -m tabicl_reproduction.prior_val"
+            )
+        meta = json.loads((prior_dir / "meta.json").read_text())
+        if limit is None and meta["n_tables"] != N_TABLES:
+            raise SystemExit(
+                f"{prior_dir} has {meta['n_tables']} tables, the full run needs "
+                f"{N_TABLES}; delete it and run: python -m tabicl_reproduction.prior_val"
+            )
+        prior = ("prior_val", 0, meta["n_tables"], meta["version"])
 
     # Download every OpenML dataset first, so a failure shows up right away
     # instead of after the long prior_val part.
@@ -169,7 +214,8 @@ def result_tables(
         raise SystemExit(f"Could not download: {failures}")
 
     runs = [("tabpfn_val", s, len(datasets), None) for s in (0, 1)]
-    runs.append(("prior_val", 0, meta["n_tables"], meta["version"]))
+    if prior is not None:
+        runs.append(prior)
     for source, split_seed, n_tables, data_version in runs:
         # prior_val tables have one fixed split; OpenML tables get split_seed.
         kwargs: dict[str, Any] = (
@@ -185,13 +231,17 @@ def result_tables(
         yield info, tqdm(tables, total=n, desc=f"{source} {split_seed}")
 
 
-def run_all(out: Path, limit: int | None = None) -> None:
-    """Run every baseline on tabpfn_val (2 splits) and the saved prior tables."""
+def run_all(out: Path, limit: int | None = None, *, source: str = "all") -> int:
+    """Run all baselines and return the number of OpenML fit or predict failures."""
     if any(out.glob("*.csv")):
         # The writers append, so a second run would add duplicate rows.
         raise SystemExit(f"{out}/ already has results; move or delete them first")
-    for info, tables in result_tables(limit):
-        run_baselines(tables, out, **info)
+    failures = 0
+    for info, tables in result_tables(limit, source=source):
+        failed = run_baselines(tables, out, **info)
+        if info["source"] == "tabpfn_val":
+            failures += failed
+    return failures
 
 
 def write_summary(out: Path) -> None:
@@ -210,6 +260,7 @@ def write_summary(out: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run and summarize the baselines.")
+    parser.add_argument("--source", choices=("all", "tabpfn_val"), default="all")
     parser.add_argument("--limit", type=int, help="tables per source, quick test")
     parser.add_argument(
         "--out", type=Path, help="default: results/ (results_test/ with --limit)"
@@ -218,12 +269,17 @@ def main() -> None:
     args = parser.parse_args()
     out = args.out or Path("results_test" if args.limit else "results")
 
+    failures = 0
     if not args.summary:
         # On these small tables, extra threads only wait on each other:
         # one thread is ~7x faster here, with identical results.
         with threadpool_limits(1):
-            run_all(out, args.limit)
+            failures = run_all(out, args.limit, source=args.source)
     write_summary(out)
+    if failures:
+        raise SystemExit(
+            f"{failures} OpenML baseline failures. See skipped rows in {out}."
+        )
 
 
 if __name__ == "__main__":

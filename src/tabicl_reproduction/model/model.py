@@ -20,10 +20,12 @@ class NanoTabICLv2(nn.Module):
         n_cls_cols: int = 4,
         n_cls_rows: int = 128,
         use_qassmax: bool = True,
+        use_target_aware_embedding: bool = True,
     ):
         # classification: max_classes = out_dim (= 10 typically); regression: max_classes = 0, out_dim = n_quantiles
         super().__init__()
         self.feature_group_size = feature_group_size
+        self.use_target_aware_embedding = use_target_aware_embedding
         icl_dim = embed_dim * n_cls_cols
 
         self.x_embed = nn.Linear(feature_group_size, embed_dim)
@@ -32,6 +34,10 @@ class NanoTabICLv2(nn.Module):
             if max_classes > 0
             else nn.Linear(1, embed_dim)
         )
+        if not use_target_aware_embedding:
+            # Built and then dropped, so both settings use the same random
+            # numbers: one seed gives the same other weights and training data.
+            del self.y_embed_in  # unregister: strict loading must fail
         self.y_embed_icl = (
             ClassEmbedding(max_classes, icl_dim)
             if max_classes > 0
@@ -102,7 +108,8 @@ class NanoTabICLv2(nn.Module):
             dim=-1,
         )
         emb = self.x_embed(x)  # emb.shape = (n_batch, n_rows, n_cols, embed_dim)
-        emb[:, :n_train] += self.y_embed_in(y[:, :, None, None])
+        if self.use_target_aware_embedding:
+            emb[:, :n_train] += self.y_embed_in(y[:, :, None, None])
 
         # ----- TF_col: induced self-attention within each column
         for block in self.col_blocks:

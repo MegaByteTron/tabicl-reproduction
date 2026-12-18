@@ -129,8 +129,11 @@ def finalize(
     X_test: torch.Tensor,
     y_test: torch.Tensor,
     dataset_id: int | None = None,
+    categorical_features: tuple[tuple[int, int], ...] = (),
 ) -> TableSample:
     """Apply label encoding and imputation to an already split table."""
     y_train, y_test = encode_labels(y_train, y_test)
     X_train, X_test = impute(X_train, X_test)
-    return TableSample(X_train, y_train, X_test, y_test, dataset_id=dataset_id)
+    return TableSample(
+        X_train, y_train, X_test, y_test, dataset_id, categorical_features
+    )
