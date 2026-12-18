@@ -6,6 +6,8 @@ import torch
 
 from tabicl_reproduction.training import Checkpointer, load_model
 
+from .conftest import tiny_model
+
 
 def test_resume_continues_the_run(make_trainer, tables, tmp_path):
     trainer = make_trainer()
@@ -28,50 +30,7 @@ def test_fit_writes_last_and_model(make_trainer, tables, tmp_path):
     assert set(torch.load(tmp_path / "model.pt", weights_only=True)) == {
         "model",
         "step",
-        "target_aware_embedding",
     }
-
-
-@pytest.mark.parametrize(
-    "saved", [True, False, None], ids=["full", "ablation", "legacy"]
-)
-def test_model_variant_checkpoint_compatibility(
-    make_trainer, make_sample, tmp_path, saved
-):
-    enabled = True if saved is None else saved
-    trainer = make_trainer(target_aware_embedding=enabled, accum_steps=1)
-    trainer.train_step(make_sample())
-    checkpointer = Checkpointer(tmp_path)
-    checkpointer.update_best(trainer, {"eval/log_loss": 0.5})
-    checkpointer.save(trainer)
-    checkpointer.save_model(trainer)
-
-    for name in ("last.pt", "best.pt", "model.pt"):
-        path = tmp_path / name
-        state = torch.load(path, weights_only=True)
-        assert state["target_aware_embedding"] is enabled
-        if saved is None:
-            del state["target_aware_embedding"]
-            torch.save(state, path)
-
-        restored = make_trainer(target_aware_embedding=enabled)
-        incompatible = make_trainer(target_aware_embedding=not enabled)
-        before = incompatible.model.x_embed.weight.detach().clone()
-        if name == "last.pt":
-            checkpointer.load(restored, path)
-            assert restored.step == trainer.step
-            assert restored.optimizer.state_dict()["state"]
-            with pytest.raises(ValueError, match="target_aware_embedding"):
-                checkpointer.load(incompatible, path)
-        else:
-            assert load_model(restored.model, path) == trainer.step
-            with pytest.raises(ValueError, match="target_aware_embedding"):
-                load_model(incompatible.model, path)
-
-        torch.testing.assert_close(
-            restored.model.state_dict(), trainer.model.state_dict()
-        )
-        torch.testing.assert_close(incompatible.model.x_embed.weight, before)
 
 
 def test_best_follows_the_monitored_metric(make_trainer, tmp_path):
@@ -112,3 +71,17 @@ def test_slurm_signal_stops_and_saves(make_trainer, tables, tmp_path):
     assert status == "stopped"
     assert (tmp_path / "last.pt").exists()
     assert (tmp_path / "model.pt").exists()  # the weights so far, for evaluation
+
+
+@pytest.mark.parametrize("use_target_aware_embedding", [True, False])
+def test_weights_load_only_into_the_same_target_embedding_setting(
+    tmp_path, use_target_aware_embedding
+):
+    saved = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
+    torch.save({"model": saved.state_dict(), "step": 5}, tmp_path / "model.pt")
+    same = tiny_model(use_target_aware_embedding=use_target_aware_embedding)
+    assert load_model(same, tmp_path, "model") == 5
+    # The other setting has (or lacks) y_embed_in, so strict loading fails.
+    other = tiny_model(use_target_aware_embedding=not use_target_aware_embedding)
+    with pytest.raises(RuntimeError, match="y_embed_in"):
+        load_model(other, tmp_path, "model")

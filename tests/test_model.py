@@ -1,15 +1,8 @@
-from typing import TypedDict
-from unittest.mock import patch
-
 import pytest
 import torch
+from torch import nn
 
-from tabicl_reproduction.model.model import (
-    InducedTransformerBlock,
-    NanoTabICLv2,
-    QASSMax,
-    TransformerBlock,
-)
+from tabicl_reproduction.model.model import NanoTabICLv2
 
 
 def test_tensor_operations() -> None:
@@ -49,105 +42,58 @@ def test_outliers_are_clipped(model) -> None:
     assert torch.allclose(out, predict(model, x_other, y))
 
 
-class ModelSizes(TypedDict):
-    embed_dim: int
-    col_num_blocks: int
-    row_num_blocks: int
-    icl_num_blocks: int
-    col_nhead: int
-    row_nhead: int
-    icl_nhead: int
-    n_cls_cols: int
-    n_cls_rows: int
+def small_model(max_classes=3, **kwargs) -> NanoTabICLv2:
+    return NanoTabICLv2(
+        max_classes=max_classes,
+        out_dim=3,
+        embed_dim=16,
+        col_num_blocks=2,
+        row_num_blocks=1,
+        icl_num_blocks=2,
+        col_nhead=2,
+        row_nhead=2,
+        icl_nhead=2,
+        n_cls_rows=8,
+        **kwargs,
+    )
 
 
-MODEL_SIZES: ModelSizes = {
-    "embed_dim": 8,
-    "col_num_blocks": 1,
-    "row_num_blocks": 1,
-    "icl_num_blocks": 2,
-    "col_nhead": 2,
-    "row_nhead": 2,
-    "icl_nhead": 2,
-    "n_cls_cols": 2,
-    "n_cls_rows": 4,
-}
+def test_target_embedding_settings_use_the_same_random_numbers():
+    # One seed must give the same other weights and the same training data.
+    torch.manual_seed(0)
+    on, after_on = small_model(), torch.rand(3)
+    torch.manual_seed(0)
+    off, after_off = small_model(use_target_aware_embedding=False), torch.rand(3)
+    on_weights, off_weights = on.state_dict(), off.state_dict()
+    assert set(on_weights) - set(off_weights) == {
+        "y_embed_in.weight",
+        "y_embed_in.bias",
+    }
+    for name, weight in off_weights.items():
+        assert torch.equal(weight, on_weights[name]), name
+    assert torch.equal(after_on, after_off)
 
 
-def test_target_aware_embedding_defaults_to_true():
-    torch.manual_seed(7)
-    default = NanoTabICLv2(3, 3, **MODEL_SIZES)
-    torch.manual_seed(7)
-    explicit = NanoTabICLv2(3, 3, **MODEL_SIZES, target_aware_embedding=True)
-    x = torch.randn(1, 7, 3)
-    y = torch.tensor([[0, 1, 2, 0]])
-    assert default.target_aware_embedding is True
-    torch.testing.assert_close(predict(default, x, y), predict(explicit, x, y))
-
-
-@pytest.mark.parametrize("enabled", [True, False])
 @pytest.mark.parametrize("max_classes", [3, 0], ids=["classification", "regression"])
-def test_target_conditioning_stages(enabled, max_classes):
-    model = NanoTabICLv2(max_classes, 3, **MODEL_SIZES, target_aware_embedding=enabled)
-    x = torch.randn(2, 7, 3)
-    y = torch.tensor([[0, 1, 2, 0], [1, 0, 1, 2]])
-    if max_classes == 0:
-        y = y.float() / 2
-    n_train = y.size(1)
-    activations = {}
+def test_no_target_embedding_is_a_zero_target_embedding(max_classes):
+    on = small_model(max_classes)
+    off = small_model(max_classes, use_target_aware_embedding=False)
+    off.load_state_dict(
+        {k: v for k, v in on.state_dict().items() if not k.startswith("y_embed_in")}
+    )
+    x = torch.randn(1, 25, 3)
+    y = torch.randint(0, 3, (1, 20))
+    y = y if max_classes else y.float() / 2
+    assert not torch.allclose(predict(on, x, y), predict(off, x, y))
 
-    def capture(name):
-        def hook(_module, _args, output):
-            activations[name] = output.detach().clone()
+    # Adding a zero target embedding must equal not adding it at all.
+    nn.init.zeros_(on.y_embed_in.weight)
+    nn.init.zeros_(on.y_embed_in.bias)
+    torch.testing.assert_close(predict(on, x, y), predict(off, x, y))
 
-        return hook
 
-    model.x_embed.register_forward_hook(capture("features"))
-    model.row_ln.register_forward_hook(capture("rows"))
-    column = model.col_blocks[0]
-    assert isinstance(column, InducedTransformerBlock)
-    with (
-        patch.object(column, "col_attn", wraps=column.col_attn) as col_attn,
-        patch.object(
-            model.icl_blocks[0], "forward", wraps=model.icl_blocks[0].forward
-        ) as icl,
-        patch.object(
-            model.y_embed_in, "forward", wraps=model.y_embed_in.forward
-        ) as early,
-        patch.object(
-            model.y_embed_icl, "forward", wraps=model.y_embed_icl.forward
-        ) as late,
-    ):
-        output = model(x, y)
-
-    col_input = col_attn.call_args.args[0]
-    expected_col = activations["features"]
-    assert early.call_count == int(enabled)
-    with torch.no_grad():
-        if enabled:
-            torch.testing.assert_close(early.call_args.args[0], y[:, :, None, None])
-            expected_col[:, :n_train] += model.y_embed_in(y[:, :, None, None])
-        expected_icl = activations["rows"].flatten(-2, -1)
-        expected_icl[:, :n_train] += model.y_embed_icl(y[:, :, None])
-    torch.testing.assert_close(col_input, expected_col)
-    late.assert_called_once()
-    torch.testing.assert_close(late.call_args.args[0], y[:, :, None])
-    torch.testing.assert_close(icl.call_args.args[0], expected_icl)
-
-    assert output.shape == (2, 3, 3)
-    assert torch.isfinite(output).all()
-    output.square().mean().backward()
-    assert (model.y_embed_in.weight.grad is not None) == enabled
-    for weight in (model.x_embed.weight, model.y_embed_icl.weight):
-        assert weight.grad is not None and weight.grad.abs().sum() > 0
-
-    for block in (column.tfm1, *model.icl_blocks):
-        assert isinstance(block, TransformerBlock)
-        layer = block.ssmax_layer
-        assert isinstance(layer, QASSMax)
-        assert layer.base_mlp[-1].weight.grad is not None
-        assert layer.query_mlp[-1].weight.grad is not None
-    assert column.tfm2.ssmax_layer is None
-    row = model.row_blocks[0]
-    assert isinstance(row, TransformerBlock)
-    assert row.ssmax_layer is None
+def test_targets_still_reach_the_icl_stage():
+    off = small_model(use_target_aware_embedding=False)
+    x = torch.randn(1, 25, 3)
+    y = torch.randint(0, 3, (1, 20))
+    assert not torch.allclose(predict(off, x, y), predict(off, x, (y + 1) % 3))

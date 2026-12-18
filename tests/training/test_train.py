@@ -49,11 +49,11 @@ def run_cli(tmp_path, *overrides: str):
 @pytest.mark.parametrize("enabled", [True, False])
 def test_target_aware_embedding_model_config(tmp_path, root, preset, enabled):
     def check_override(cfg):
-        assert cfg.model.target_aware_embedding is enabled
+        assert cfg.model.use_target_aware_embedding is enabled
 
     overrides = [f"model={preset}", f"hydra.run.dir={tmp_path}"]
     if not enabled:
-        overrides.append("model.target_aware_embedding=false")
+        overrides.append("model.use_target_aware_embedding=false")
     launch(
         store[None, root],
         check_override,
@@ -61,11 +61,11 @@ def test_target_aware_embedding_model_config(tmp_path, root, preset, enabled):
         version_base=None,
     )
     saved = load_from_yaml(tmp_path / ".hydra" / "config.yaml")
-    assert saved.model.target_aware_embedding is enabled
+    assert saved.model.use_target_aware_embedding is enabled
     if preset == "tiny":
-        assert instantiate(saved.model).target_aware_embedding is enabled
-        del saved.model["target_aware_embedding"]
-        assert instantiate(saved.model).target_aware_embedding is True
+        assert instantiate(saved.model).use_target_aware_embedding is enabled
+        del saved.model["use_target_aware_embedding"]
+        assert instantiate(saved.model).use_target_aware_embedding is True
 
 
 def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):

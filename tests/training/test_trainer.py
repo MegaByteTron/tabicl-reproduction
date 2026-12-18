@@ -15,7 +15,7 @@ from .conftest import tiny_model
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_test_targets_only_reach_the_loss(make_trainer, make_sample, enabled):
-    trainer = make_trainer(target_aware_embedding=enabled, accum_steps=3)
+    trainer = make_trainer(use_target_aware_embedding=enabled, accum_steps=3)
     sample = make_sample()
     changed = replace(sample, y_test=(sample.y_test + 1) % 3)
     model_hook = Mock(return_value=None)
