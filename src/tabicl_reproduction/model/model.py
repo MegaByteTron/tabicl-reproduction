@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 
 import torch
 from torch import nn
@@ -198,6 +199,10 @@ class InducedTransformerBlock(TableAttnBase):
 
 
 class TransformerBlock(nn.MultiheadAttention, TableAttnBase):
+    # Optional callback, called with the per-head (q, k) right before the
+    # attention; entropy.py uses it to read the attention weights.
+    inspect: Callable[[torch.Tensor, torch.Tensor], None] | None = None
+
     def __init__(
         self,
         embed_dim: int,
@@ -251,6 +256,8 @@ class TransformerBlock(nn.MultiheadAttention, TableAttnBase):
         q, k = (
             t if self.rope is None else self.rope(t) for t in [q, k]
         )  # RoPE (optional)
+        if self.inspect is not None:
+            self.inspect(q, k)
 
         # attention with heads in batch dim (maybe needed for FlashAttention) -> put the head dim back -> out projection
         attn_output = nn.functional.scaled_dot_product_attention(
