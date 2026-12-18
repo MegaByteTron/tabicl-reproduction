@@ -61,9 +61,9 @@ def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):
 
 
 def test_cli_turns_qassmax_off(tmp_path):
-    run_cli(tmp_path, "model.qassmax=false", "epochs=1", "steps_per_epoch=1")
+    run_cli(tmp_path, "model.use_qassmax=false", "epochs=1", "steps_per_epoch=1")
     config = load_from_yaml(tmp_path / ".hydra" / "config.yaml")
-    assert config.model.qassmax is False
+    assert config.model.use_qassmax is False
     weights = torch.load(tmp_path / "model.pt", weights_only=True)["model"]
     assert not any("ssmax_layer" in name for name in weights)
     # The scoring path: rebuild the model from the saved config, then load.

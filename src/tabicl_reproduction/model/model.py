@@ -19,7 +19,7 @@ class NanoTabICLv2(nn.Module):
         feature_group_size: int = 3,
         n_cls_cols: int = 4,
         n_cls_rows: int = 128,
-        qassmax: bool = True,
+        use_qassmax: bool = True,
     ):
         # classification: max_classes = out_dim (= 10 typically); regression: max_classes = 0, out_dim = n_quantiles
         super().__init__()
@@ -63,7 +63,7 @@ class NanoTabICLv2(nn.Module):
                 for _ in range(icl_num_blocks)
             ]
         )
-        if not qassmax:
+        if not use_qassmax:
             # Built and then dropped, so both settings use the same random
             # numbers: one seed gives the same other weights and training data.
             for block in list(self.modules()):

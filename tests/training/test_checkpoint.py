@@ -72,9 +72,9 @@ def test_slurm_signal_stops_and_saves(make_trainer, tables, tmp_path):
     assert (tmp_path / "model.pt").exists()  # the weights so far, for evaluation
 
 
-@pytest.mark.parametrize("qassmax", [True, False])
-def test_weights_load_only_into_the_same_qassmax_setting(tmp_path, qassmax):
-    def make(qassmax):
+@pytest.mark.parametrize("use_qassmax", [True, False])
+def test_weights_load_only_into_the_same_qassmax_setting(tmp_path, use_qassmax):
+    def make(use_qassmax):
         return NanoTabICLv2(
             10,
             10,
@@ -82,13 +82,13 @@ def test_weights_load_only_into_the_same_qassmax_setting(tmp_path, qassmax):
             col_num_blocks=1,
             row_num_blocks=1,
             icl_num_blocks=1,
-            qassmax=qassmax,
+            use_qassmax=use_qassmax,
         )
 
-    saved = make(qassmax)
+    saved = make(use_qassmax)
     torch.save({"model": saved.state_dict(), "step": 5}, tmp_path / "model.pt")
-    same = make(qassmax)
+    same = make(use_qassmax)
     assert load_model(same, tmp_path, "model") == 5
     torch.testing.assert_close(same.state_dict(), saved.state_dict())
     with pytest.raises(RuntimeError, match="ssmax_layer"):
-        load_model(make(not qassmax), tmp_path, "model")
+        load_model(make(not use_qassmax), tmp_path, "model")

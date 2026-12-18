@@ -78,7 +78,7 @@ def test_qassmax_placement():
         "icl_blocks.0.ssmax_layer",
         "icl_blocks.1.ssmax_layer",
     }
-    assert qassmax_layers(small_model(qassmax=False)) == set()
+    assert qassmax_layers(small_model(use_qassmax=False)) == set()
 
 
 def test_both_settings_use_the_same_random_numbers():
@@ -86,7 +86,7 @@ def test_both_settings_use_the_same_random_numbers():
     torch.manual_seed(0)
     on, after_on = small_model(), torch.rand(3)
     torch.manual_seed(0)
-    off, after_off = small_model(qassmax=False), torch.rand(3)
+    off, after_off = small_model(use_qassmax=False), torch.rand(3)
     on_weights = on.state_dict()
     for name, weight in off.state_dict().items():
         assert torch.equal(weight, on_weights[name]), name
@@ -118,7 +118,7 @@ def test_qassmax_formula():
 
 def test_no_qassmax_is_plain_softmax():
     on = small_model()
-    off = small_model(qassmax=False)
+    off = small_model(use_qassmax=False)
     shared = {k: v for k, v in on.state_dict().items() if "ssmax_layer" not in k}
     off.load_state_dict(shared)
     assert not torch.allclose(predict(on, *table()), predict(off, *table()))
@@ -132,10 +132,10 @@ def test_no_qassmax_is_plain_softmax():
     torch.testing.assert_close(predict(on, *table()), predict(off, *table()))
 
 
-@pytest.mark.parametrize("qassmax", [True, False])
+@pytest.mark.parametrize("use_qassmax", [True, False])
 @pytest.mark.parametrize("n_train", [10, 2000])
-def test_finite_outputs_and_gradients(qassmax, n_train):
-    model = small_model(qassmax=qassmax)
+def test_finite_outputs_and_gradients(use_qassmax, n_train):
+    model = small_model(use_qassmax=use_qassmax)
     out = model(*table(n_train=n_train))
     out.square().mean().backward()
     assert out.shape == (1, 5, 3) and torch.isfinite(out).all()
