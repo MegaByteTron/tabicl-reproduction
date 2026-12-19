@@ -124,6 +124,19 @@ def test_clipping_limits_the_norm_and_logs_the_raw_one(table_loader, tmp_path):
     assert logged["train/grad_norm"].dropna().iloc[0] > 1e-3
 
 
+def test_every_logger_gets_the_same_window(table_loader, tmp_path):
+    # W&B and the CSV file are both attached in train(); the second logger once
+    # got an empty window (NaN loss) because each call started a new one.
+    first, second = CSVLogger(tmp_path / "a"), CSVLogger(tmp_path / "b")
+    module = make_module(log_every_n_steps=2)
+    fit(module, table_loader(4), logger=[first, second], log_every_n_steps=2)
+
+    rows = [pd.read_csv(f"{lg.log_dir}/metrics.csv") for lg in (first, second)]
+    a, b = (r.dropna(subset=["train/loss"]) for r in rows)
+    assert len(a) == len(b) > 0
+    assert a["train/loss"].tolist() == b["train/loss"].tolist()
+
+
 def test_table_without_known_test_labels_is_skipped(make_sample):
     sample = make_sample()
     sample.y_test[:] = -1

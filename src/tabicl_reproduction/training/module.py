@@ -210,10 +210,10 @@ class TabICLModule(L.LightningModule):
             if self.trainer.global_step % self.log_every_n_steps == 0:
                 # Straight to the loggers: self.log would label the row with the
                 # step before this one, because Lightning counts it afterwards.
+                # Computed once: window_metrics() starts a new window.
+                metrics = self.window_metrics()
                 for logger in self.loggers:
-                    logger.log_metrics(
-                        self.window_metrics(), step=self.trainer.global_step
-                    )
+                    logger.log_metrics(metrics, step=self.trainer.global_step)
 
     def window_metrics(self) -> dict[str, float]:
         """Averages since the last call, then starts a new window."""
