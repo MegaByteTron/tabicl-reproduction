@@ -185,3 +185,9 @@ def test_targets_still_reach_the_icl_stage():
     x = torch.randn(1, 25, 3)
     y = torch.randint(0, 3, (1, 20))
     assert not torch.allclose(predict(off, x, y), predict(off, x, (y + 1) % 3))
+
+
+def test_switches_are_keyword_only():
+    # 13 positional arguments: the 13th must not silently become a switch.
+    with pytest.raises(TypeError):
+        NanoTabICLv2(3, 3, 16, 1, 1, 1, 2, 2, 2, 3, 4, 8, False)  # ty: ignore[too-many-positional-arguments]

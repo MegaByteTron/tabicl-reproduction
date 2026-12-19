@@ -19,8 +19,9 @@ class NanoTabICLv2(nn.Module):
         feature_group_size: int = 3,
         n_cls_cols: int = 4,
         n_cls_rows: int = 128,
-        use_qassmax: bool = True,
+        *,  # switches by name only, so a positional call can't swap them
         use_target_aware_embedding: bool = True,
+        use_qassmax: bool = True,
     ):
         # classification: max_classes = out_dim (= 10 typically); regression: max_classes = 0, out_dim = n_quantiles
         super().__init__()
