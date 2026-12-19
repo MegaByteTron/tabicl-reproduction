@@ -166,7 +166,7 @@ Everything goes to one folder per run, `outputs/<date>/<time>/` (or `out_dir`):
 |---|---|---|
 | `last.pt` | After every epoch, every `checkpoint_every_min` minutes, and on a stop | Full trainer state, used to resume. Overwritten each time. |
 | `best.pt` | After an epoch whose `monitor` value is the best so far | Metric-selected weights and metadata. Needs an evaluator. |
-| `model.pt` | When training finishes, and on a stop | Latest evaluation weights and metadata. |
+| `model.pt` | When training finishes, or on a stop for runs without a schedule | Latest evaluation weights and metadata. |
 | `step_<N>.pt` | At an update listed in `checkpoint_steps` | Evaluation weights and fixed-step provenance. |
 | `.hydra/checkpoint_config.yaml` | Before training | Resolved training config for fixed-step restoration. |
 | `metrics.jsonl` | Every `log_every` steps, at each epoch end, and on a stop | One JSON row per log call. |
@@ -191,11 +191,13 @@ simply missing in rows of the other types.
 ## Stopping and resuming
 
 - **Stop:** Ctrl-C, SIGTERM, and SLURM's SIGUSR2 (sent shortly before a time
-  limit) all stop training after the current step. The run saves `last.pt`,
-  writes a final `metrics.jsonl` row (`event: stopped`, `signal`,
+  limit) let the current accumulation finish before saving `last.pt`. If
+  training is between optimizer updates, it stops without starting another.
+  The run writes a final `metrics.jsonl` row (`event: stopped`, `signal`,
   `progress/epoch`) and sets `status: stopped` in `run.json`.
 - **Resume:** pass the old run folder. The model, optimizer, scheduler, step,
-  epoch, random state and total training time are restored.
+  epoch, main-process random state and total training time are restored.
+  DataLoader workers restart their prefetch queues on resume.
 
   ```bash
   ... model=small epochs=10 resume=outputs/2026-11-10/21-35-02
@@ -206,7 +208,7 @@ simply missing in rows of the other types.
   (this overwrites its `run.json`, `last.pt`, `best.pt` and `model.pt`). Use
   the same model, optimizer and scheduler options as the original run, and an
   `epochs` value larger than the epochs already done.
-- **Status values in `run.json`:** `finished`, or `stopped`. A run without a
+- **Status values in `run.json`:** `finished`, `stopped`, or `failed`. A run without a
   `status` crashed or was killed without a signal.
 
 ## Metrics worth knowing
@@ -246,11 +248,9 @@ restored = train_apply(checkpoint="outputs/ms2-full/training", training_step=100
 `no target embedding` and `no_qassmax` are also accepted. `tabpfn_val` uses
 OpenML splits 0 and 1 with the corrected baseline preprocessing and 2,048
 training-row cap. Needle uses the dataset owner's default context grid
-with dataset seed 0, independent of the prior seed. Each dependency must
-be installed in the checkout to use its benchmark or ablation. In
-particular, the target embedding and QASSMax switches are supplied by their
-respective model branches, and the two dataset paths require the corrected
-OpenML loader and the Needle dataset branch.
+with dataset seed 0, independent of the prior seed. The ablations use
+`model.use_target_aware_embedding=false` and `model.use_qassmax=false`,
+respectively. The latter requires the QASSMax switch in the checkout.
 
 A fresh call accepts a full training Hydra config as YAML or as a
 `DictConfig`. To produce a YAML config, run `scripts/train.py` with
@@ -280,17 +280,22 @@ or failed table has a status and reason.
 
 ### Learning curves from one run
 
-Set `checkpoint_steps` in the standard training command. The values below
-are examples pending agreement on the MS2 schedule. The default evaluator
-setting leaves benchmark evaluation disabled during training.
+Set `checkpoint_steps` in the standard training command. The proposed MS2
+configuration below remains provisional pending issue #26. It schedules
+10,000 optimizer updates at eight prior tables per update (80,000 tables).
+Use a separate run directory per method and pre-training seed. Scheduled
+training requires a disabled evaluator and bypasses metric checkpoint
+selection.
 
 ```bash
 uv run python scripts/train.py model=small cfg.seed=0 \
-  'checkpoint_steps=[100,250,500]' hydra.run.dir=outputs/ms2-curve
+  epochs=10 steps_per_epoch=1000 accum_steps=8 \
+  'checkpoint_steps=[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000]' \
+  hydra.run.dir=outputs/ms2-curve
 ```
 
 ```python
-for step in (100, 250, 500):
+for step in range(1000, 10001, 1000):
     results = train_apply(
         checkpoint=f"outputs/ms2-curve/step_{step}.pt",
         training_step=step,
@@ -299,30 +304,37 @@ for step in (100, 250, 500):
 ```
 
 The snapshots use the schedule-free evaluation weights and leave the
-training weights intact. A resumed run can keep exporting this schedule
-when `last.pt` records the same training plan and seed. A standard resume
+training weights intact. A skipped update or missing scheduled export fails
+the run. An interrupted scheduled run exits with a failure status and saves
+`last.pt` for continuation, while `model.pt` is published after all scheduled
+exports and the optimizer update count are verified. The final snapshot and
+`model.pt` contain the same weights. Preserve earlier snapshots with
+`last.pt` when resuming with the same plan and seed. If Hydra creates a new
+output directory, the resume copies earlier exports there. A standard resume
 with changed settings or a legacy checkpoint can continue training without
 a schedule, but its final weights lack verified fixed-step provenance.
 
 ### Command line and SLURM
 
-From the repository root, use the same Hydra/Submitit job presets as
-training. The following commands run full pre-training when no checkpoint
-is supplied. Supply an explicit budget and config for the planned run.
+Use `scripts/train.py` for all resumable MS2 training on SLURM. To submit
+the scheduled training command above, add `cfg/job=gpu_5h` from the
+configured cluster environment. For a continuation, submit the same
+training options with `resume=<previous run directory>` and a new output
+directory. Keep all MS2 training and resumes on the same integrated Git
+revision. Use the same resolved training configuration for each run and
+its resumes, including the variant, seed, total budget, and schedule.
+
+Use `scripts/train_apply.py` to apply the verified checkpoints. The API
+and CLI also support fresh pre-training for runs that can complete in one
+invocation. Graceful SLURM stops and continuation use `scripts/train.py`.
 
 ```bash
 uv run python scripts/train_apply.py method=full dataset=tabpfn_val \
   training_step=1000 hydra.run.dir=outputs/ms2-full
 
-# Submit from the configured cluster environment.
-python scripts/train_apply.py method=no_target_embedding dataset=tabpfn_val \
-  training_step=1000 seed=0 cfg/job=gpu_5h
-
-python scripts/train_apply.py method=no_qassmax dataset=needle \
-  training_step=1000 seed=0 cfg/job=gpu_5h
-
+# Apply a completed scheduled run from the configured cluster environment.
 python scripts/train_apply.py method=full dataset=needle \
-  checkpoint=outputs/ms2-full/training training_step=1000 cfg/job=gpu_2h
+  checkpoint=outputs/ms2-curve training_step=10000 cfg/job=gpu_2h
 ```
 
 The CLI writes `predictions.pt` in the Hydra output directory, readable with

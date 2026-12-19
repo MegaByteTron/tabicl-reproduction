@@ -263,7 +263,9 @@ class Trainer:
             total=n_steps, desc=f"epoch {self.epoch + 1}", leave=False, disable=None
         )
         target_step = self.step + n_steps
-        while self.step < target_step and not self.stop_requested:
+        # A resume checkpoint stores the RNG and optimizer state but no
+        # accumulated gradients. Drain the current update before stopping.
+        while self.step < target_step and (not self.stop_requested or self._pending):
             start = time.perf_counter()
             batch = next(tables)
             self._record(data_time=time.perf_counter() - start)
@@ -315,7 +317,7 @@ class Trainer:
                 if checkpointer is not None:
                     checkpointer.save(self)
                     # The weights so far, usable even if the run never resumes.
-                    checkpointer.save_model(self)
+                    checkpointer.save_model(self, completed=False)
                 print(f"Stopped at step {self.step}; resume from the checkpoint.")
                 return "stopped"
             self.epoch += 1
@@ -374,7 +376,7 @@ class Trainer:
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
-        self.model.load_state_dict(state["model"])
+        self.model.load_state_dict(state["model"], strict=True)
         self.optimizer.load_state_dict(state["optimizer"])
         if self.scheduler is not None and state["scheduler"] is not None:
             self.scheduler.load_state_dict(state["scheduler"])

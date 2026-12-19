@@ -122,6 +122,19 @@ def main(
     checkpointer = Checkpointer(
         out_dir_path, checkpoint_every_min, monitor=monitor, plan=plan
     )
+    if (
+        checkpointer.scheduled
+        and resume is None
+        and (
+            checkpointer.last_path.exists()
+            or (out_dir_path / "model.pt").exists()
+            or (out_dir_path / "best.pt").exists()
+            or any(out_dir_path.glob("step_*.pt"))
+        )
+    ):
+        raise FileExistsError(
+            f"Fixed-step training artifacts already exist in {out_dir_path}"
+        )
     if resume is not None:
         checkpointer.load(trainer, resume)
         print(f"Resumed from {resume} at step {trainer.step}, epoch {trainer.epoch}")
@@ -138,22 +151,31 @@ def main(
     )
     print(f"Writing checkpoints and metrics to {out_dir_path}")
 
-    status = trainer.fit(
-        data,
-        n_epochs=epochs,
-        steps_per_epoch=steps_per_epoch,
-        evaluator=None if evaluator is None else evaluator(model, trainer.device),
-        logger=logger,
-        checkpointer=checkpointer,
-        log_every=log_every,
-    )
-    logger.finish(
-        end_time=time.strftime("%Y-%m-%d %H:%M:%S"),
-        status=status,
-        step=trainer.step,
-        epoch=trainer.epoch,
-        signal=trainer.stop_reason,
-    )
+    status = "failed"
+    try:
+        status = trainer.fit(
+            data,
+            n_epochs=epochs,
+            steps_per_epoch=steps_per_epoch,
+            evaluator=None if evaluator is None else evaluator(model, trainer.device),
+            logger=logger,
+            checkpointer=checkpointer,
+            log_every=log_every,
+        )
+    finally:
+        logger.finish(
+            end_time=time.strftime("%Y-%m-%d %H:%M:%S"),
+            status=status,
+            step=trainer.step,
+            optimizer_updates=trainer.optimizer_updates,
+            epoch=trainer.epoch,
+            signal=trainer.stop_reason,
+        )
+    if checkpointer.scheduled and status != "finished":
+        raise RuntimeError(
+            f"Fixed-step training {status} after {trainer.optimizer_updates} "
+            f"of {epochs * steps_per_epoch} optimizer updates; resume from last.pt"
+        )
     return trainer
 
 

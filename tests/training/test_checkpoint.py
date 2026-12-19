@@ -33,7 +33,6 @@ def test_fit_writes_last_and_model(make_trainer, tables, tmp_path):
         "step",
         "optimizer_updates",
         "selection",
-        "target_aware_embedding",
     }
     assert state["selection"] == "final"
     assert state["step"] == state["optimizer_updates"] == 1
@@ -53,19 +52,16 @@ def test_best_follows_the_monitored_metric(make_trainer, tmp_path):
     assert best["selection"] == "metric"
 
 
-def test_target_variant_mismatch_is_rejected_by_both_loaders(make_trainer, tmp_path):
-    trainer = make_trainer()
+@pytest.mark.parametrize("use_target_aware_embedding", [True, False])
+def test_resume_requires_matching_target_embedding(
+    make_trainer, tmp_path, use_target_aware_embedding
+):
+    trainer = make_trainer(use_target_aware_embedding=use_target_aware_embedding)
     checkpointer = Checkpointer(tmp_path)
     checkpointer.save(trainer)
-    checkpointer.save_model(trainer)
-    for filename in ("last.pt", "model.pt"):
-        path = tmp_path / filename
-        state = torch.load(path, weights_only=True)
-        torch.save(state | {"target_aware_embedding": False}, path)
-    with pytest.raises(ValueError, match="target_aware_embedding"):
-        checkpointer.load(trainer, tmp_path)
-    with pytest.raises(ValueError, match="target_aware_embedding"):
-        load_model(trainer.model, tmp_path, weights="model")
+    other = make_trainer(use_target_aware_embedding=not use_target_aware_embedding)
+    with pytest.raises(RuntimeError, match="y_embed_in"):
+        checkpointer.load(other, tmp_path)
 
 
 def test_maybe_save_waits_for_the_interval(make_trainer, tmp_path):

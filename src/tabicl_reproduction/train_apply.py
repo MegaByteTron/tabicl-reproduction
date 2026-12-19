@@ -35,9 +35,9 @@ from tabicl_reproduction.training.train import build_trainer, set_seed
 from tabicl_reproduction.training.trainer import select_device
 
 METHODS = {
-    "full": {"target_aware_embedding": True, "qassmax": True},
-    "no_target_embedding": {"target_aware_embedding": False, "qassmax": True},
-    "no_qassmax": {"target_aware_embedding": True, "qassmax": False},
+    "full": {"use_target_aware_embedding": True, "use_qassmax": True},
+    "no_target_embedding": {"use_target_aware_embedding": False, "use_qassmax": True},
+    "no_qassmax": {"use_target_aware_embedding": True, "use_qassmax": False},
 }
 
 

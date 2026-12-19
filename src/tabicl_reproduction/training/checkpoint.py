@@ -1,6 +1,7 @@
 import hashlib
 import json
 import math
+import shutil
 import signal
 import time
 from dataclasses import asdict, dataclass
@@ -42,6 +43,8 @@ class CheckpointPlan:
             raise ValueError("seed must be an integer in 0..2**32-1")
         if steps and seed is None:
             raise ValueError("checkpoint_steps requires a recorded training seed")
+        if steps and config.get("evaluator") is not None:
+            raise ValueError("Scheduled fixed-step training requires evaluator=null")
         # Include the settings that affect the training trajectory. Output
         # paths, the resume path, log cadence and job metadata can change.
         resolved = OmegaConf.to_container(config, resolve=True)
@@ -92,13 +95,32 @@ def save_checkpoint_config(
         save_as_yaml(config, hydra_path, resolve=True)
 
 
-def _validate_model_variant(model: nn.Module, state: dict[str, Any]) -> None:
-    saved = state.get("target_aware_embedding", True)
-    configured = getattr(model, "target_aware_embedding", True)
-    if saved is not configured:
+def _validate_fixed_step(
+    path: Path, state: dict[str, Any], step: int, plan: CheckpointPlan | None
+) -> None:
+    selection = state.get("selection")
+    if path.name in {"best.pt", "last.pt"} or selection not in {"final", "scheduled"}:
+        raise ValueError(f"{path} is not a final or scheduled weights checkpoint")
+    if plan is None or plan.seed is None or state.get("provenance") != asdict(plan):
         raise ValueError(
-            f"Checkpoint target_aware_embedding={saved!r} does not match "
-            f"the configured model ({configured!r})."
+            f"{path} has missing or incompatible training provenance (configuration, seed or schedule)"
+        )
+    planned = (
+        step == plan.total_steps
+        if selection == "final"
+        else step in plan.checkpoint_steps
+    )
+    if not planned:
+        raise ValueError(f"Step {step} was not predetermined for {path}")
+    saved_step, updates = state.get("step"), state.get("optimizer_updates")
+    if (
+        type(saved_step) is not int
+        or type(updates) is not int
+        or saved_step != step
+        or updates != step
+    ):
+        raise ValueError(
+            f"{path} has step {saved_step} and {updates} optimizer updates, expected {step}"
         )
 
 
@@ -120,32 +142,9 @@ def load_model(
     if path.is_dir():
         path = path / f"{weights}.pt"
     state = torch.load(path, map_location="cpu", weights_only=True)
-    _validate_model_variant(model, state)
     if fixed_step is not None:
-        selection = state.get("selection")
-        if path.name in {"best.pt", "last.pt"} or selection not in {
-            "final",
-            "scheduled",
-        }:
-            raise ValueError(f"{path} is not a final or scheduled weights checkpoint")
-        if plan is None or plan.seed is None or state.get("provenance") != asdict(plan):
-            raise ValueError(
-                f"{path} has missing or incompatible training provenance (configuration, seed or schedule)"
-            )
-        planned = (
-            fixed_step == plan.total_steps
-            if selection == "final"
-            else fixed_step in plan.checkpoint_steps
-        )
-        if not planned:
-            raise ValueError(f"Step {fixed_step} was not predetermined for {path}")
-        updates = state.get("optimizer_updates")
-        if state.get("step") != fixed_step or updates != fixed_step:
-            raise ValueError(
-                f"{path} has step {state.get('step')} and {updates} optimizer updates, "
-                f"expected {fixed_step}"
-            )
-    model.load_state_dict(state["model"])
+        _validate_fixed_step(path, state, fixed_step, plan)
+    model.load_state_dict(state["model"], strict=True)
     return state["step"]
 
 
@@ -190,14 +189,15 @@ class Checkpointer:
     def last_path(self) -> Path:
         return self.directory / "last.pt"
 
+    @property
+    def scheduled(self) -> bool:
+        return self.plan is not None and bool(self.plan.checkpoint_steps)
+
     def save(self, trainer: Trainer) -> None:
         _atomic_save(
             {
                 "trainer": trainer.state_dict(),
                 "best": self.best,
-                "target_aware_embedding": getattr(
-                    trainer.model, "target_aware_embedding", True
-                ),
                 "provenance": asdict(self.plan) if self.plan is not None else None,
             },
             self.last_path,
@@ -207,12 +207,14 @@ class Checkpointer:
     def maybe_save(self, trainer: Trainer) -> bool:
         """Export scheduled weights and save last.pt on the wall-clock cadence."""
         updates = trainer.optimizer_updates
-        if (
-            self.plan is not None
-            and updates == trainer.step
-            and updates in self.plan.checkpoint_steps
-        ):
-            self._save_weights(trainer, f"step_{updates}.pt", "scheduled")
+        if self.plan is not None and self.plan.checkpoint_steps:
+            if updates != trainer.step:
+                raise RuntimeError(
+                    f"Fixed-step training skipped optimizer update {trainer.step}; "
+                    f"completed {updates} updates"
+                )
+            if updates in self.plan.checkpoint_steps:
+                self._save_weights(trainer, f"step_{updates}.pt", "scheduled")
         if time.monotonic() - self._last_save < self.every_s:
             return False
         self.save(trainer)
@@ -232,9 +234,6 @@ class Checkpointer:
             metadata = {
                 "optimizer_updates": trainer.optimizer_updates,
                 "selection": selection,
-                "target_aware_embedding": getattr(
-                    trainer.model, "target_aware_embedding", True
-                ),
             }
             if self.plan is not None:
                 metadata["provenance"] = asdict(self.plan)
@@ -244,13 +243,47 @@ class Checkpointer:
     def update_best(self, trainer: Trainer, metrics: dict[str, float]) -> bool:
         """Save best.pt if metrics[monitor] is the best value so far."""
         value = metrics.get(self.monitor)
-        if value is None or math.isnan(value) or not self._improved(value):
+        if (
+            self.scheduled
+            or value is None
+            or math.isnan(value)
+            or not self._improved(value)
+        ):
             return False
         self.best = value
         self._save_weights(trainer, "best.pt", "metric", **{self.monitor: value})
         return True
 
-    def save_model(self, trainer: Trainer) -> None:
+    def _scheduled_files(self, directory: Path, through_step: int) -> list[Path]:
+        if self.plan is None:
+            return []
+        paths = []
+        for step in self.plan.checkpoint_steps:
+            if step > through_step:
+                break
+            path = directory / f"step_{step}.pt"
+            if not path.is_file():
+                raise RuntimeError(f"Missing scheduled checkpoint: {path}")
+            state = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
+            _validate_fixed_step(path, state, step, self.plan)
+            if state["selection"] != "scheduled" or not isinstance(
+                state.get("model"), dict
+            ):
+                raise ValueError(f"{path} does not contain scheduled weights")
+            paths.append(path)
+        return paths
+
+    def save_model(self, trainer: Trainer, *, completed: bool = True) -> None:
+        if self.plan is not None and self.plan.checkpoint_steps:
+            if not completed:
+                return
+            target = self.plan.total_steps
+            if trainer.step != target or trainer.optimizer_updates != target:
+                raise RuntimeError(
+                    f"Fixed-step training completed {trainer.optimizer_updates} "
+                    f"optimizer updates, expected {target}"
+                )
+            self._scheduled_files(self.directory, target)
         self._save_weights(trainer, "model.pt", "final")
 
     def load(self, trainer: Trainer, path: str | Path) -> None:
@@ -261,7 +294,6 @@ class Checkpointer:
         # Load to CPU: the RNG states must be CPU tensors; load_state_dict
         # copies the weights onto the trainer's device.
         state = torch.load(path, map_location="cpu", weights_only=True)
-        _validate_model_variant(trainer.model, state)
         if self.plan is not None and state.get("provenance") != asdict(self.plan):
             if self.plan.checkpoint_steps:
                 raise ValueError(
@@ -269,6 +301,18 @@ class Checkpointer:
                 )
             self.plan = None
         trainer.load_state_dict(state["trainer"])
+        if self.scheduled:
+            if trainer.optimizer_updates != trainer.step:
+                raise ValueError(
+                    "Cannot resume a fixed-step run with skipped optimizer updates"
+                )
+            for snapshot in self._scheduled_files(path.parent, trainer.step):
+                destination = self.directory / snapshot.name
+                if snapshot.resolve() != destination.resolve():
+                    # Preserve earlier curve points when Hydra creates a new run directory.
+                    temp = destination.with_suffix(".tmp")
+                    shutil.copyfile(snapshot, temp)
+                    temp.replace(destination)
         self.best = state["best"]
 
     def install_signal_handlers(self, trainer: Trainer) -> None:

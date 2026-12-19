@@ -1,4 +1,5 @@
 import inspect
+import json
 import sys
 from types import SimpleNamespace
 
@@ -13,7 +14,12 @@ from tabicl_reproduction.data import TableSample
 from tabicl_reproduction.model import NanoTabICLv2
 from tabicl_reproduction.results import compute_metrics
 from tabicl_reproduction.training import stores  # noqa: F401
-from tabicl_reproduction.training.checkpoint import CHECKPOINT_CONFIG
+from tabicl_reproduction.training.checkpoint import (
+    CHECKPOINT_CONFIG,
+    Checkpointer,
+    CheckpointPlan,
+    load_model,
+)
 from tabicl_reproduction.training.train import main as train_main
 from tabicl_reproduction.training.train import set_seed
 from tabicl_reproduction.training.trainer import Trainer
@@ -189,9 +195,11 @@ def test_standard_run_exports_learning_curve_without_changing_training(
     config.cfg.seed = 33
     config.out_dir = str(tmp_path / "scheduled")
     config.checkpoint_steps = [1, 2]
+    config.monitor = "epoch/loss"  # Fixed-step mode cannot save a metric-selected file.
     run(config)
 
     root = tmp_path / "scheduled"
+    assert not (root / "best.pt").exists()
     for step in (1, 2):
         checkpoint = root / f"step_{step}.pt"
         result = workflow.train_apply(
@@ -208,15 +216,169 @@ def test_standard_run_exports_learning_curve_without_changing_training(
     config.checkpoint_steps = None
     run(config)
     scheduled = torch.load(root / "model.pt", weights_only=True)["model"]
+    final_step = torch.load(root / "step_2.pt", weights_only=True)["model"]
     plain = torch.load(tmp_path / "plain" / "model.pt", weights_only=True)["model"]
     for key in plain:
         assert torch.equal(plain[key], scheduled[key]), key
+        assert torch.equal(final_step[key], scheduled[key]), key
 
     config.resume = str(root)
     config.cfg.seed = 34
     config.checkpoint_steps = [1, 2]
     with pytest.raises(ValueError, match="original training plan and seed"):
         run(config)
+
+
+def test_scheduled_resume_finishes_accumulated_update(config, monkeypatch, tmp_path):
+    run = zen(train_main, pre_call=lambda cfg: set_seed(cfg.cfg.seed))
+    config.accum_steps = 8
+    config.checkpoint_steps = [1, 2]
+    interrupted = tmp_path / "interrupted"
+    config.out_dir = str(interrupted)
+    original = Trainer.train_step
+
+    def stop_during_first_update(self, table):
+        loss = original(self, table)
+        if self.tables_seen == 3:
+            assert self.step == 0
+            self.stop_requested = True
+        return loss
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Trainer, "train_step", stop_during_first_update)
+        with pytest.raises(
+            RuntimeError, match="stopped after 1 of 2 optimizer updates"
+        ):
+            run(config)
+    assert json.loads((interrupted / "run.json").read_text())["status"] == "stopped"
+    assert not (interrupted / "model.pt").exists()
+    stopped = torch.load(interrupted / "last.pt", weights_only=True)["trainer"]
+    assert (stopped["step"], stopped["tables_seen"], stopped["skipped_steps"]) == (
+        1,
+        8,
+        0,
+    )
+
+    resumed = tmp_path / "resumed"
+    config.out_dir = str(resumed)
+    config.resume = str(interrupted)
+    run(config)
+    assert (resumed / "step_1.pt").read_bytes() == (
+        interrupted / "step_1.pt"
+    ).read_bytes()
+    final = torch.load(resumed / "model.pt", weights_only=True)
+    final_snapshot = torch.load(resumed / "step_2.pt", weights_only=True)
+    assert final["step"] == final["optimizer_updates"] == 2
+    for key in final["model"]:
+        assert torch.equal(final["model"][key], final_snapshot["model"][key]), key
+
+    uninterrupted = tmp_path / "uninterrupted"
+    config.out_dir = str(uninterrupted)
+    config.resume = None
+    run(config)
+
+    resumed_state = torch.load(resumed / "last.pt", weights_only=True)["trainer"]
+    reference = torch.load(uninterrupted / "last.pt", weights_only=True)["trainer"]
+    assert resumed_state["tables_seen"] == 16
+    for key in (
+        "model",
+        "optimizer",
+        "scheduler",
+        "step",
+        "epoch",
+        "tables_seen",
+        "skipped_steps",
+    ):
+        torch.testing.assert_close(
+            resumed_state[key], reference[key], rtol=0, atol=0, msg=key
+        )
+    rng, reference_rng = resumed_state["rng"], reference["rng"]
+    assert rng["python"] == reference_rng["python"]
+    torch.testing.assert_close(rng["torch"], reference_rng["torch"], rtol=0, atol=0)
+    name, keys, *position = rng["numpy"]
+    expected_name, expected_keys, *expected_position = reference_rng["numpy"]
+    assert (name, position) == (expected_name, expected_position)
+    torch.testing.assert_close(keys, expected_keys, rtol=0, atol=0)
+
+
+@pytest.mark.parametrize("failure", ["skip", "missing"])
+def test_incomplete_standard_run_fails(config, monkeypatch, tmp_path, failure):
+    run = zen(train_main, pre_call=lambda cfg: set_seed(cfg.cfg.seed))
+    config.out_dir = str(tmp_path)
+    config.checkpoint_steps = [1, 2]
+    if failure == "skip":
+
+        def skipped_update(self):
+            self.step += 1
+            self.skipped_steps += 1
+            self._pending = 0
+
+        monkeypatch.setattr(Trainer, "_update", skipped_update)
+        message = "skipped optimizer update 1"
+    else:
+        monkeypatch.setattr(Checkpointer, "maybe_save", lambda self, trainer: False)
+        message = "Missing scheduled checkpoint"
+    with pytest.raises(RuntimeError, match=message):
+        run(config)
+    assert json.loads((tmp_path / "run.json").read_text())["status"] == "failed"
+    assert not (tmp_path / "model.pt").exists()
+
+
+def test_provisional_ms2_training_plan(config):
+    config.epochs = 10
+    config.steps_per_epoch = 1000
+    config.accum_steps = 8
+    steps = list(range(1000, 10001, 1000))
+    config.checkpoint_steps = steps
+    plan = CheckpointPlan.from_config(config)
+    assert plan.total_steps == 10000
+    assert plan.checkpoint_steps == tuple(steps)
+    assert config.accum_steps * plan.total_steps == 80000
+
+    config.evaluator = "benchmark evaluator"
+    with pytest.raises(ValueError, match="requires evaluator=null"):
+        CheckpointPlan.from_config(config)
+
+
+@pytest.mark.parametrize(
+    ("method", "missing_key"),
+    [
+        ("full", None),
+        ("no target embedding", "y_embed_in"),
+        ("no qassmax", "ssmax_layer"),
+    ],
+)
+def test_variant_trains_and_restores_with_structural_weights(
+    config, tabpfn, tmp_path, method, missing_key
+):
+    canonical = method.replace(" ", "_")
+    if (
+        canonical == "no_qassmax"
+        and "use_qassmax" not in inspect.signature(NanoTabICLv2).parameters
+    ):
+        pytest.skip("QASSMax switch branch has not landed")
+    config.checkpoint_steps = [1, 2]
+    fresh = workflow.train_apply(method, config=config, out_dir=tmp_path)
+    restored = workflow.train_apply(method, checkpoint=tmp_path, device="cpu")
+    assert fresh.method == restored.method == canonical
+    p, q = fresh.tables[0].probabilities, restored.tables[0].probabilities
+    assert p is not None and q is not None and torch.equal(p, q)
+    saved = load_from_yaml(tmp_path / CHECKPOINT_CONFIG)
+    assert isinstance(saved, DictConfig)
+    assert saved.model.use_target_aware_embedding is (
+        canonical != "no_target_embedding"
+    )
+    assert saved.model.get("use_qassmax", True) is (canonical != "no_qassmax")
+    if missing_key is not None:
+        with pytest.raises(ValueError, match="conflicts with the requested method"):
+            workflow.train_apply("full", checkpoint=tmp_path)
+        with pytest.raises(RuntimeError, match=missing_key):
+            load_model(
+                workflow.instantiate(config.model),
+                tmp_path / "step_1.pt",
+                fixed_step=1,
+                plan=CheckpointPlan.from_config(saved),
+            )
 
 
 @pytest.mark.parametrize("steps", [[0], [1, 1], [3]])
@@ -229,10 +391,8 @@ def test_rejects_invalid_checkpoint_schedule(config, tabpfn, steps, tmp_path):
 @pytest.mark.parametrize(
     ("method", "flag"),
     [
-        ("no_target_embedding", "target_aware_embedding"),
-        ("no target embedding", "target_aware_embedding"),
-        ("no_qassmax", "qassmax"),
-        ("no qassmax", "qassmax"),
+        ("no_qassmax", "use_qassmax"),
+        ("no qassmax", "use_qassmax"),
     ],
 )
 def test_method_requires_its_switch(method, flag):
