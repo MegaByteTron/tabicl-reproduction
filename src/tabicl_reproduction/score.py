@@ -129,7 +129,7 @@ def main() -> None:
             raise SystemExit(f"{path} does not exist")
         state = torch.load(path, map_location="cpu", weights_only=True)
         # Weights that record their training seed must match the run's config.
-        saved_seed = (state.get("provenance") or {}).get("seed")
+        saved_seed = state.get("seed")
         if saved_seed is not None and saved_seed != seed:
             raise SystemExit(f"{path} was trained with seed {saved_seed}, not {seed}")
         steps.append(state["step"])

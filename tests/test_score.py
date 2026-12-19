@@ -55,7 +55,7 @@ def fake_run(run_dir, weights=None, seed=42, saved_seed=None, **switches):
     for name, step in (weights or {"model": 1000}).items():
         state = {"model": model.state_dict(), "step": step}
         if saved_seed is not None:  # weights that record their seed
-            state["provenance"] = {"seed": saved_seed}
+            state["seed"] = saved_seed
         torch.save(state, run_dir / f"{name}.pt")
     config = {
         "_target_": "tabicl_reproduction.model.model.NanoTabICLv2",
