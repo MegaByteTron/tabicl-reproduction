@@ -127,7 +127,12 @@ def main() -> None:
         path = args.run_dir / f"{weights}.pt"
         if not path.exists():
             raise SystemExit(f"{path} does not exist")
-        steps.append(torch.load(path, map_location="cpu", weights_only=True)["step"])
+        state = torch.load(path, map_location="cpu", weights_only=True)
+        # Weights that record their training seed must match the run's config.
+        saved_seed = (state.get("provenance") or {}).get("seed")
+        if saved_seed is not None and saved_seed != seed:
+            raise SystemExit(f"{path} was trained with seed {saved_seed}, not {seed}")
+        steps.append(state["step"])
     # Named by step: model.pt and the last step checkpoint are the same weights.
     out_csvs = [out / f"{method}_seed{seed}_step{step}.csv" for step in steps]
     if len(set(out_csvs)) < len(out_csvs):
@@ -142,9 +147,13 @@ def main() -> None:
         step = load_model(model, args.run_dir, weights)
         model.to(args.device).eval()
         print(f"Scoring {args.run_dir / weights}.pt (step {step})")
+        # Renamed to .csv only when complete, so an interrupted scoring
+        # never looks finished (the summary reads *.csv).
+        partial = out_csv.with_name(out_csv.name + ".partial")
+        partial.unlink(missing_ok=True)
         score(
             model,
-            out_csv,
+            partial,
             name=method,
             step=step,
             seed=seed,
@@ -152,6 +161,7 @@ def main() -> None:
             source=args.source,
             limit=args.limit,
         )
+        partial.replace(out_csv)
     write_summary(out)
 
 

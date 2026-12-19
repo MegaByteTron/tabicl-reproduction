@@ -39,7 +39,7 @@ def test_orders_are_averaged(model):
 SIZES = {"embed_dim": 16, "col_num_blocks": 1, "row_num_blocks": 1}
 
 
-def fake_run(run_dir, weights=None, seed=42, **switches):
+def fake_run(run_dir, weights=None, seed=42, saved_seed=None, **switches):
     """A training run folder: the resolved config and weights, as training writes them."""
     (run_dir / ".hydra").mkdir(parents=True)
     model = NanoTabICLv2(
@@ -53,7 +53,10 @@ def fake_run(run_dir, weights=None, seed=42, **switches):
     )
     # weights file name -> the step it was saved at
     for name, step in (weights or {"model": 1000}).items():
-        torch.save({"model": model.state_dict(), "step": step}, run_dir / f"{name}.pt")
+        state = {"model": model.state_dict(), "step": step}
+        if saved_seed is not None:  # weights that record their seed
+            state["provenance"] = {"seed": saved_seed}
+        torch.save(state, run_dir / f"{name}.pt")
     config = {
         "_target_": "tabicl_reproduction.model.model.NanoTabICLv2",
         "max_classes": 10,
@@ -178,3 +181,44 @@ def test_run_without_seed_is_refused(tmp_path, monkeypatch):
     fake_run(tmp_path / "run", seed=None)
     with pytest.raises(SystemExit, match="no cfg.seed"):
         run_score(monkeypatch, tmp_path / "run", "--out", tmp_path / "results")
+
+
+def test_weights_from_another_seed_are_refused(tmp_path, monkeypatch):
+    fake_run(tmp_path / "run", seed=42, saved_seed=43)
+    out = tmp_path / "results"
+    with pytest.raises(SystemExit, match="trained with seed 43, not 42"):
+        run_score(monkeypatch, tmp_path / "run", "--out", out)
+    assert not out.exists()
+
+
+def test_matching_saved_seed_is_scored(tmp_path, monkeypatch):
+    fake_run(tmp_path / "run", seed=42, saved_seed=42)
+    run_score(monkeypatch, tmp_path / "run", "--out", tmp_path / "results")
+    assert (tmp_path / "results" / "full_seed42_step1000.csv").exists()
+
+
+def test_interrupted_scoring_leaves_no_finished_file(tmp_path, monkeypatch):
+    fake_run(tmp_path / "run")
+    out = tmp_path / "results"
+
+    def interrupted(limit, source):
+        yield (
+            {"source": "tabpfn_val", "split_seed": 0, "data_version": None},
+            [TableSample(*small_table(), dataset_id=0)],
+        )
+        raise KeyboardInterrupt  # e.g. the job was stopped
+
+    monkeypatch.setattr(score, "result_tables", interrupted)
+    monkeypatch.setattr(
+        sys, "argv", ["score", str(tmp_path / "run"), "--out", str(out)]
+    )
+    with pytest.raises(KeyboardInterrupt):
+        score.main()
+    assert not (out / "full_seed42_step1000.csv").exists()
+    assert (out / "full_seed42_step1000.csv.partial").exists()
+
+    # Scoring again starts the file from scratch.
+    run_score(monkeypatch, tmp_path / "run", "--out", out)
+    rows = pd.read_csv(out / "full_seed42_step1000.csv")
+    assert rows["table_id"].tolist() == [0, 1, 2]  # no rows left from the first try
+    assert not (out / "full_seed42_step1000.csv.partial").exists()
