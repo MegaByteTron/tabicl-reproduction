@@ -23,6 +23,31 @@ Compared to [nanoTabPFN](https://github.com/automl/nanoTabPFN),
 Note that this repo uses LayerNorm with bias, which is used by the classification checkpoint of TabICLv2,
 while the regression checkpoint of TabICLv2 uses LayerNorm without bias.
 
+## Repository structure
+
+```
+configs/                  Hydra-Zen settings of one training run (model, optimizer, experiment, ...)
+scripts/                  entry points: python -m scripts.train / scripts.evaluate
+cluster/                  train.sbatch (the one SLURM script) and how to use the cluster
+src/tabicl_reproduction/
+  model/                  NanoTabICLv2 (model.py), sklearn-style classifier, attention entropy
+  prior/                  the synthetic table generator (prior)
+  data/                   tables: prior stream, OpenML benchmarks, needle task, preprocessing
+  training/               Lightning training: train(), the LightningModule, callbacks, evaluation
+  train_apply.py          MS2: train or load a variant and predict on tabpfn_val / needle
+  score.py, needle_eval.py  score trained checkpoints (tabpfn_val, needle)
+  baselines.py, results.py  MS1 baselines and the shared results format
+  viz/, explore.py        plots of tables and decision boundaries
+tests/                    pytest suite (no network, no cluster)
+results/                  scores as CSV (baselines, our runs); ms2_tabpfn/ for MS2
+report/                   LaTeX report, its sections and the plot scripts
+.devcontainer/, .github/  container image (built on a pushed tag) and CI
+outputs/                  run folders and SLURM logs (git-ignored)
+```
+
+Training: [`src/tabicl_reproduction/training/README.md`](src/tabicl_reproduction/training/README.md).
+Cluster: [`cluster/README.md`](cluster/README.md).
+
 ## Model usage
 
 ```python
