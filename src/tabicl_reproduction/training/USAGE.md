@@ -49,10 +49,10 @@ uv run python scripts/train.py model=tiny optimizer=muon --cfg job
 | `precision` | `auto` | `auto` (bf16 on GPUs that support it, else fp32), `bf16` or `fp32`. |
 | `log_every` | `10` | Log training metrics to `metrics.jsonl` every this many steps. |
 | `checkpoint_every_min` | `20.0` | Also save `last.pt` every this many minutes. `last.pt` is always saved after each epoch. |
-| `checkpoint_steps` | `null` | Optional list of distinct optimizer update counts to export as `step_<N>.pt`. Set the list before training. |
 | `monitor` | `eval/log_loss` | Metric that decides `best.pt` (lower is better). Needs an evaluator. |
 | `resume` | `null` | Run folder (or `last.pt`) to continue from. The data options come from the command line, not the old run: to continue a run from before random table sizes, add `data.n_samples=1024 data.max_samples=null`. |
-| `out_dir` | `null` | Output folder. By default Hydra's `outputs/<date>/<time>/`. |
+| `out_dir` | `null` | Output folder. By default Hydra's `outputs/<date>/<time>/`. A new run refuses a folder that already has weights. |
+| `save_every` | `0` | Also save the weights every this many steps as `step_<N>.pt` (0 = never). |
 | `cfg.seed` | `0` | Seed for Python, numpy and torch. Written to `run.json`. |
 
 The criterion is `CrossEntropyLoss(ignore_index=-1)`; `-1` marks a test row
@@ -165,10 +165,9 @@ Everything goes to one folder per run, `outputs/<date>/<time>/` (or `out_dir`):
 | File | When | Contents |
 |---|---|---|
 | `last.pt` | After every epoch, every `checkpoint_every_min` minutes, and on a stop | Full trainer state, used to resume. Overwritten each time. |
-| `best.pt` | After an epoch whose `monitor` value is the best so far | Metric-selected weights and metadata. Needs an evaluator. |
-| `model.pt` | When training finishes, or on a stop for runs without a schedule | Latest evaluation weights and metadata. |
-| `step_<N>.pt` | At an update listed in `checkpoint_steps` | Evaluation weights and fixed-step provenance. |
-| `.hydra/checkpoint_config.yaml` | Before training | Resolved training config for fixed-step restoration. |
+| `best.pt` | After an epoch whose `monitor` value is the best so far | Model weights only. Needs an evaluator. |
+| `model.pt` | When training finishes, and on a stop | Model weights only (the latest ones). |
+| `step_<N>.pt` | Every `save_every` steps | Model weights only, at step N. |
 | `metrics.jsonl` | Every `log_every` steps, at each epoch end, and on a stop | One JSON row per log call. |
 | `eval_datasets.jsonl` | After every evaluation | One row per dataset (accuracy, balanced accuracy, log loss, ROC AUC, ECE, time). |
 | `run.json` | Written at the start, updated at the end | Commit, seed, device, hostname, `resumed_from`, and `end_time`, `status`, `step`, `epoch`, `signal`. |
@@ -191,13 +190,11 @@ simply missing in rows of the other types.
 ## Stopping and resuming
 
 - **Stop:** Ctrl-C, SIGTERM, and SLURM's SIGUSR2 (sent shortly before a time
-  limit) let the current accumulation finish before saving `last.pt`. If
-  training is between optimizer updates, it stops without starting another.
-  The run writes a final `metrics.jsonl` row (`event: stopped`, `signal`,
+  limit) all stop training after the current step. The run saves `last.pt`,
+  writes a final `metrics.jsonl` row (`event: stopped`, `signal`,
   `progress/epoch`) and sets `status: stopped` in `run.json`.
 - **Resume:** pass the old run folder. The model, optimizer, scheduler, step,
-  epoch, main-process random state and total training time are restored.
-  DataLoader workers restart their prefetch queues on resume.
+  epoch, random state and total training time are restored.
 
   ```bash
   ... model=small epochs=10 resume=outputs/2026-11-10/21-35-02
@@ -207,8 +204,11 @@ simply missing in rows of the other types.
   `resumed_from`. Pass the old folder as `out_dir` too to keep writing into it
   (this overwrites its `run.json`, `last.pt`, `best.pt` and `model.pt`). Use
   the same model, optimizer and scheduler options as the original run, and an
-  `epochs` value larger than the epochs already done.
-- **Status values in `run.json`:** `finished`, `stopped`, or `failed`. A run without a
+  `epochs` value larger than the epochs already done. A resume refuses another
+  `cfg.seed` or other settings (model, data, criterion, optimizer, scheduler,
+  `steps_per_epoch`, `accum_steps`, `clip_norm`, `precision`, `save_every`);
+  the device, the number of workers, the logging and `epochs` may change.
+- **Status values in `run.json`:** `finished`, or `stopped`. A run without a
   `status` crashed or was killed without a signal.
 
 ## Metrics worth knowing
@@ -223,121 +223,57 @@ simply missing in rows of the other types.
 | `speed/tables_per_sec` | Training throughput. |
 | `train/grad_norm`, `train/lr`, `train/skipped_steps` | Gradient norm before clipping, current learning rate, and updates skipped because of a non-finite gradient. |
 
-## MS2 fixed-step train and apply
+## MS2: `train_apply()`
 
-`train_apply()` pre-trains on the synthetic prior, then uses each benchmark
-table's training rows as context for predicting its test rows. The
-**provisional defaults** are the existing `small` preset and 1,000 optimizer
-updates (10 × 100), with training seed 0. The MS2 team still needs to confirm
-the final preset, budget, and intermediate steps. An export is eligible for
-application only if its attempted and completed update counts both reach
-the predetermined step.
+`train_apply()` restores (or first trains) one MS2 model and predicts the test
+rows of `tabpfn_val` or the needle tables. It lives in
+`src/tabicl_reproduction/train_apply.py`.
 
 ```python
 from tabicl_reproduction.train_apply import train_apply
 
-full = train_apply()
-no_targets = train_apply(method="no_target_embedding")
-no_qassmax = train_apply(method="no qassmax")
-needle = train_apply(method="full", dataset="needle", seed=7)
-
-# This run directory contains model.pt and .hydra/checkpoint_config.yaml.
-restored = train_apply(checkpoint="outputs/ms2-full/training", training_step=1000)
+# Restore the final weights of a trained run (the default dataset is tabpfn_val).
+full = train_apply("full", checkpoint="runs/full/seed_42")
+# Another method, seed and step, on the needle tables.
+needle = train_apply(
+    "no qassmax", "needle", seed=43, step=5000, checkpoint="runs/no_qassmax/seed_43"
+)
+# Without a checkpoint it first trains runs/full/seed_44 (10k steps).
+new = train_apply("full", seed=44)
 ```
 
-`no target embedding` and `no_qassmax` are also accepted. `tabpfn_val` uses
-OpenML splits 0 and 1 with the corrected baseline preprocessing and 2,048
-training-row cap. Needle uses the dataset owner's default context grid
-with dataset seed 0, independent of the prior seed. The ablations use
-`model.use_target_aware_embedding=false` and `model.use_qassmax=false`,
-respectively. The latter requires the QASSMax switch in the checkout.
+- **Methods:** `full`, `no_target_embedding` (`model.use_target_aware_embedding=false`)
+  and `no_qassmax` (`model.use_qassmax=false`). `no target embedding` and
+  `no qassmax` work too.
+- **New runs** use the MS2 protocol: the root defaults (`small` model,
+  schedule-free AdamW, no evaluator) with `epochs=10 steps_per_epoch=1000
+  save_every=1000`, so the weights are saved at steps 1000, 2000, ..., 10000.
+  This is the same as running:
 
-A fresh call accepts a full training Hydra config as YAML or as a
-`DictConfig`. To produce a YAML config, run `scripts/train.py` with
-`--cfg job --resolve` and the desired preset and overrides. The method controls
-the ablation flags. Benchmark evaluation is disabled during pre-training.
-The optional `out_dir` saves `model.pt` and its effective Hydra config. The
-saved weights use the schedule-free optimizer's evaluation weights.
+  ```bash
+  uv run python scripts/train.py epochs=10 steps_per_epoch=1000 save_every=1000 \
+    cfg.seed=42 model.use_qassmax=false hydra.run.dir="$PWD/runs/no_qassmax/seed_42"
+  ```
 
-Restoration accepts a run directory for `model.pt` or a path to a scheduled
-weights file. Keep the run's `.hydra/checkpoint_config.yaml` with the weights.
-The loader verifies the training configuration, seed, variant, selection
-policy, and actual updates against the recorded plan. `training_step` defaults
-to the final budget. Pass the step explicitly when restoring an intermediate
-checkpoint. Pass `seed` to check the recorded pre-training seed, or `config`
-to check the model configuration. Older weights without provenance and
-metric-selected weights are ineligible for this entry point.
+- **Restoring** checks that the run's config has the method's switches and the
+  seed, and that the weights come from the asked step (a `model.pt` from a run
+  that stopped early is refused). `step` picks `step_<step>.pt`.
+- **Result:** one `TablePrediction` per table and split, with `table_id`,
+  `split_seed`, `y_test` and `proba` (`[n_test, n_classes]`, rows in test
+  order, column j = class j). `tabpfn_val` uses splits 0 and 1 and averages 8
+  column orders, like `score.py`; the needle tables use one forward pass.
+  Tables with more classes than the model supports are skipped.
+  `compute_metrics(p.y_test, p.proba)` from `results.py` gives the metrics.
+- **Command line:** the same options as Hydra overrides. The predictions go to
+  `predictions.pt` in the Hydra output folder. `cfg/job=...` submits it as a
+  SLURM job, like `scripts/train.py`; use an absolute checkpoint path there.
 
-The result contains the canonical method, dataset, pre-training seed, actual update count,
-and one record per table and split. Each successful record has CPU tensors
-`predictions` of shape `[n_test]` and `probabilities` of shape
-`[n_test, n_classes]`. Rows follow the prepared table's test order.
-Probability columns follow `class_ids`, the consecutive encoded training
-classes. Pass `row.y_true` and `row.probabilities` to
-`tabicl_reproduction.results.compute_metrics`. It excludes labels encoded
-as `-1` and needs at least one test label seen in training. Each skipped
-or failed table has a status and reason.
+  ```bash
+  uv run python -m tabicl_reproduction.train_apply method=no_qassmax seed=42 \
+    checkpoint=runs/no_qassmax/seed_42
+  python -m tabicl_reproduction.train_apply method=no_qassmax seed=42 \
+    checkpoint="$PWD/runs/no_qassmax/seed_42" cfg/job=gpu_2h
+  ```
 
-### Learning curves from one run
-
-Set `checkpoint_steps` in the standard training command. The proposed MS2
-configuration below remains provisional pending issue #26. It schedules
-10,000 optimizer updates at eight prior tables per update (80,000 tables).
-Use a separate run directory per method and pre-training seed. Scheduled
-training requires a disabled evaluator and bypasses metric checkpoint
-selection.
-
-```bash
-uv run python scripts/train.py model=small cfg.seed=0 \
-  epochs=10 steps_per_epoch=1000 accum_steps=8 \
-  'checkpoint_steps=[1000,2000,3000,4000,5000,6000,7000,8000,9000,10000]' \
-  hydra.run.dir=outputs/ms2-curve
-```
-
-```python
-for step in range(1000, 10001, 1000):
-    results = train_apply(
-        checkpoint=f"outputs/ms2-curve/step_{step}.pt",
-        training_step=step,
-    )
-    # Pass results.tables to the learning-curve evaluator.
-```
-
-The snapshots use the schedule-free evaluation weights and leave the
-training weights intact. A skipped update or missing scheduled export fails
-the run. An interrupted scheduled run exits with a failure status and saves
-`last.pt` for continuation, while `model.pt` is published after all scheduled
-exports and the optimizer update count are verified. The final snapshot and
-`model.pt` contain the same weights. Preserve earlier snapshots with
-`last.pt` when resuming with the same plan and seed. If Hydra creates a new
-output directory, the resume copies earlier exports there. A standard resume
-with changed settings or a legacy checkpoint can continue training without
-a schedule, but its final weights lack verified fixed-step provenance.
-
-### Command line and SLURM
-
-Use `scripts/train.py` for all resumable MS2 training on SLURM. To submit
-the scheduled training command above, add `cfg/job=gpu_5h` from the
-configured cluster environment. For a continuation, submit the same
-training options with `resume=<previous run directory>` and a new output
-directory. Keep all MS2 training and resumes on the same integrated Git
-revision. Use the same resolved training configuration for each run and
-its resumes, including the variant, seed, total budget, and schedule.
-
-Use `scripts/train_apply.py` to apply the verified checkpoints. The API
-and CLI also support fresh pre-training for runs that can complete in one
-invocation. Graceful SLURM stops and continuation use `scripts/train.py`.
-
-```bash
-uv run python scripts/train_apply.py method=full dataset=tabpfn_val \
-  training_step=1000 hydra.run.dir=outputs/ms2-full
-
-# Apply a completed scheduled run from the configured cluster environment.
-python scripts/train_apply.py method=full dataset=needle \
-  checkpoint=outputs/ms2-curve training_step=10000 cfg/job=gpu_2h
-```
-
-The CLI writes `predictions.pt` in the Hydra output directory, readable with
-`torch.load(path, weights_only=True)`. Fresh runs put restorable weights
-under `training/`. The CLI prints skipped and failed tables and exits with
-a failure status if any table failed to load or predict.
+  Train the MS2 runs with `scripts/train.py` and `cfg/job=gpu_5h` (see
+  `cluster/README.md`): its jobs can be stopped and resumed.

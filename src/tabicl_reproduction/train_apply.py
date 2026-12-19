@@ -1,451 +1,227 @@
-"""Fixed-step synthetic pre-training and application to MS2 benchmarks."""
+"""train_apply(): pre-train or restore one MS2 model, then predict on a dataset.
 
-import inspect
+Restore a trained run and predict on tabpfn_val or the needle tables:
+
+    uv run python -m tabicl_reproduction.train_apply method=no_qassmax \\
+        checkpoint=runs/no_qassmax/seed_42
+    uv run python -m tabicl_reproduction.train_apply dataset=needle \\
+        checkpoint="$PWD/runs/full/seed_42" cfg/job=gpu_2h   # as a SLURM job
+
+Without checkpoint it first trains a new run with the MS2 protocol (10k
+steps, weights every 1k) into runs/<method>/seed_<seed>, exactly like
+scripts/train.py. The predictions go to predictions.pt in the Hydra output
+folder.
+
+Methods: full, no_target_embedding and no_qassmax. The names from the task
+sheet ("no target embedding", "no qassmax") work too.
+"""
+
 import sys
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import nullcontext
-from copy import deepcopy
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
-from importlib import import_module
 from pathlib import Path
-from typing import Any
 
 import torch
 from hydra import compose, initialize
 from hydra.core.global_hydra import GlobalHydra
-from hydra_zen import builds, instantiate, load_from_yaml, store
+from hydra_zen import builds, instantiate, load_from_yaml, save_as_yaml, store, zen
+from hydra_zen.third_party.pydantic import pydantic_parser
 from ml_project_template.config import run
-from ml_project_template.utils import get_output_dir
-from omegaconf import DictConfig, OmegaConf
+from ml_project_template.utils import get_output_dir, git_commit_hash
 
-from tabicl_reproduction.data import BENCHMARKS, OpenMLDataset, TableSample, load_data
-from tabicl_reproduction.data.loader import default_data_dir
+from tabicl_reproduction.baselines import result_tables
+from tabicl_reproduction.data import load_data
 from tabicl_reproduction.model import NanoTabICLv2
 from tabicl_reproduction.results import make_table_id
 from tabicl_reproduction.score import N_ORDERS, predict_proba
-from tabicl_reproduction.training.checkpoint import (
-    CHECKPOINT_CONFIG,
-    Checkpointer,
-    CheckpointPlan,
-    load_model,
-    save_checkpoint_config,
-)
+from tabicl_reproduction.training import stores  # noqa: F401  (registers configs)
+from tabicl_reproduction.training.checkpoint import load_model
 from tabicl_reproduction.training.configs import Run, RunConfig
-from tabicl_reproduction.training.train import build_trainer, set_seed
+from tabicl_reproduction.training.train import main, set_seed
 from tabicl_reproduction.training.trainer import select_device
 
+# The switches each method turns off; all others stay on.
 METHODS = {
-    "full": {"use_target_aware_embedding": True, "use_qassmax": True},
-    "no_target_embedding": {"use_target_aware_embedding": False, "use_qassmax": True},
-    "no_qassmax": {"use_target_aware_embedding": True, "use_qassmax": False},
+    "full": {},
+    "no_target_embedding": {"use_target_aware_embedding": False},
+    "no_qassmax": {"use_qassmax": False},
 }
+SWITCHES = ("use_target_aware_embedding", "use_qassmax")
+DATASETS = ("tabpfn_val", "needle")
+# The MS2 training protocol; everything else is the root config's default.
+PROTOCOL = ("epochs=10", "steps_per_epoch=1000", "save_every=1000")
 
 
 @dataclass
-class TablePredictions:
-    """One table and split, with CPU tensors in the loader's test row order.
+class TablePrediction:
+    """Class probabilities for the test rows of one table, in their order.
 
-    Probability column j corresponds to class_ids[j], an encoded training
-    class. predictions contains those same class IDs. An unseen test label
-    has y_true=-1. A skipped table has labels but no predictions. A failed
-    table may also lack labels if loading failed.
+    Column j of proba is class j of y_test (labels are encoded as 0, 1, ...).
     """
 
     table_id: str
     split_seed: int
-    status: str
-    y_true: torch.Tensor | None = None
-    class_ids: torch.Tensor | None = None
-    predictions: torch.Tensor | None = None
-    probabilities: torch.Tensor | None = None
-    error: str | None = None
+    y_test: torch.Tensor
+    proba: torch.Tensor
 
 
-@dataclass
-class TrainApplyResult:
-    """The resolved method, benchmark, update count, and per-table results."""
+def train(method: str, seed: int, run_dir: Path, overrides: Sequence[str] = ()) -> None:
+    """Pre-train a new run into run_dir with the MS2 protocol.
 
-    method: str
-    dataset: str
-    training_step: int
-    seed: int
-    tables: list[TablePredictions]
-
-
-type BenchmarkRows = Iterable[tuple[int, TableSample | TablePredictions]]
-
-
-def _benchmark(dataset: str) -> Callable[[], BenchmarkRows]:
-    if dataset == "tabpfn_val":
-        if not hasattr(TableSample, "categorical_features"):
-            raise RuntimeError(
-                "tabpfn_val requires the corrected OpenML preprocessing "
-                "from ms2-baseline-fix"
-            )
-        return _openml_tables
-    if dataset == "needle":
-        module = "tabicl_reproduction.data.needle"
-        try:
-            needle = import_module(module)
-        except ModuleNotFoundError as error:
-            if error.name != module:
-                raise
-            raise RuntimeError("needle requires the feat/needle-data branch") from error
-        return lambda: ((0, sample) for sample in needle.NeedleDataset(seed=0))
-    raise ValueError(f"Unknown dataset {dataset!r}; expected tabpfn_val or needle")
-
-
-def _openml_tables() -> Iterator[tuple[int, TableSample | TablePredictions]]:
-    datasets = BENCHMARKS["tabpfn_val"]
-    data_dir = default_data_dir()
-    for split_seed in (0, 1):
-        source = OpenMLDataset(
-            datasets, data_dir, max_train=2048, split_seed=split_seed
-        )
-        for name, dataset_id in datasets.items():
-            try:
-                table = source.load(name)
-            except Exception as error:
-                yield (
-                    split_seed,
-                    TablePredictions(
-                        make_table_id("tabpfn_val", dataset_id),
-                        split_seed,
-                        "error",
-                        error=f"{name}: {type(error).__name__}: {error}",
-                    ),
-                )
-            else:
-                yield split_seed, table
-
-
-def _training_config(config: str | Path | DictConfig | None) -> DictConfig:
-    if config is not None:
-        supplied = (
-            deepcopy(config)
-            if isinstance(config, DictConfig)
-            else load_from_yaml(config)
-        )
-        if not isinstance(supplied, DictConfig):
-            raise ValueError("Expected a mapping for the training configuration")
-        return supplied
-
-    from tabicl_reproduction.training import stores  # noqa: F401
-
+    The same config and steps as scripts/train.py, but called directly, so it
+    also works inside a running Hydra app (the command line below).
+    """
     store.add_to_hydra_store(overwrite_ok=True)
+    switches = [f"model.{key}=false" for key in METHODS[method]]
+    options = [
+        *PROTOCOL,
+        *switches,
+        f"cfg.seed={seed}",
+        f"out_dir={run_dir.absolute().as_posix()}",
+        *overrides,
+    ]
     if GlobalHydra.instance().is_initialized():
-        return compose(config_name="root")
-    with initialize(version_base=None):
-        return compose(config_name="root")
+        config = compose("root", overrides=options)
+    else:
+        with initialize(version_base=None):
+            config = compose("root", overrides=options)
+    config.cfg.commit = git_commit_hash()  # as the template's run() does
+
+    set_seed(seed)
+    zen(main, instantiation_wrapper=pydantic_parser)(config)
+    # Where restore() and score.py look for the run's config.
+    (run_dir / ".hydra").mkdir(exist_ok=True)
+    save_as_yaml(config, run_dir / ".hydra" / "config.yaml")
 
 
-def _model_options(
-    config: DictConfig, flags: dict[str, bool], *, restoring: bool
-) -> dict[str, Any]:
-    params = inspect.signature(NanoTabICLv2).parameters
-    options = {
-        name: param.default
-        for name, param in params.items()
-        if param.default is not inspect.Parameter.empty
-    }
-    specified = OmegaConf.to_container(config, resolve=True)
-    target = f"{NanoTabICLv2.__module__}.{NanoTabICLv2.__qualname__}"
-    if not isinstance(specified, dict) or specified.pop("_target_", None) != target:
-        raise ValueError("model configuration must target NanoTabICLv2")
-    if set(specified) - params.keys():
-        raise ValueError(f"Unknown model options: {set(specified) - params.keys()}")
-    for name in params.keys() & specified.keys():
-        options[name] = specified[name]
-    for name, enabled in flags.items():
-        if name not in params:
-            if not enabled:
-                raise RuntimeError(
-                    f"The requested method requires the pending {name} switch"
-                )
-            continue
-        configured = options[name]
-        if type(configured) is not bool or (
-            configured != enabled and (restoring or enabled)
-        ):
-            raise ValueError(
-                f"model.{name}={configured!r} conflicts with the requested method"
+def restore(
+    method: str, seed: int, run_dir: Path, step: int | None = None
+) -> tuple[NanoTabICLv2, int]:
+    """The run's weights at step (default: the last step) and its max_classes.
+
+    Refuses a run of another method or seed, and weights from another step
+    (e.g. the model.pt of a run that stopped early).
+    """
+    config = load_from_yaml(run_dir / ".hydra" / "config.yaml")
+    for key in SWITCHES:
+        # Runs from before a switch existed had that part on.
+        trained, wanted = config.model.get(key, True), key not in METHODS[method]
+        if trained != wanted:
+            raise ValueError(f"{run_dir} has model.{key}={trained}, not a {method} run")
+    if config.cfg.seed != seed:
+        raise ValueError(
+            f"{run_dir} was trained with seed {config.cfg.seed}, not {seed}"
+        )
+
+    last = config.epochs * config.steps_per_epoch
+    step = last if step is None else step
+    path = run_dir / f"step_{step}.pt"
+    if not path.exists() and step == last:
+        path = run_dir / "model.pt"  # runs without save_every
+    model = instantiate(config.model)
+    saved_step = load_model(model, path)
+    if saved_step != step:
+        raise ValueError(f"{path} is from step {saved_step}, not {step}")
+    return model, config.model.max_classes
+
+
+def predict(
+    model: NanoTabICLv2, dataset: str, max_classes: int
+) -> list[TablePrediction]:
+    """Predict every table of dataset that has 2 to max_classes classes."""
+    if dataset == "tabpfn_val":
+        # The same tables and splits as the baselines and score.py.
+        splits = [(i["split_seed"], t) for i, t in result_tables(source="tabpfn_val")]
+        n_orders = N_ORDERS
+    else:
+        # One forward pass, like the needle evaluation.
+        splits = [(0, load_data("needle"))]
+        n_orders = 1
+
+    predictions = []
+    for split_seed, tables in splits:
+        for table in tables:
+            n_classes = int(table.y_train.max()) + 1
+            if not 2 <= n_classes <= max_classes:
+                print(f"Skipping {table.dataset_id}: {n_classes} classes")
+                continue
+            proba = predict_proba(model, table, n_orders)
+            table_id = make_table_id(dataset, table.dataset_id)
+            predictions.append(
+                TablePrediction(table_id, split_seed, table.y_test, proba)
             )
-        options[name] = enabled
-    max_classes = options.get("max_classes")
-    if (
-        type(max_classes) is not int
-        or max_classes < 2
-        or options.get("out_dim") != max_classes
-    ):
-        raise ValueError(
-            "model requires classification logits for each configured class"
-        )
-    return options
-
-
-def _positive_int(value: int, name: str) -> None:
-    if type(value) is not int or value < 1:
-        raise ValueError(f"{name} must be a positive integer")
-
-
-def _restore(
-    path: Path,
-    config: str | Path | DictConfig | None,
-    flags: dict[str, bool],
-    training_step: int | None,
-    seed: int | None,
-    device: str | None,
-) -> tuple[NanoTabICLv2, int, int]:
-    if path.is_dir():
-        path /= "model.pt"
-    if path.name in {"best.pt", "last.pt"}:
-        raise ValueError(
-            "Use model.pt or an explicitly designated fixed-step weights file"
-        )
-    if not path.is_file():
-        raise FileNotFoundError(f"Checkpoint does not exist: {path}")
-    config_path = path.parent / CHECKPOINT_CONFIG
-    if not config_path.is_file():
-        raise ValueError(f"{path} lacks the saved training provenance at {config_path}")
-    saved = load_from_yaml(config_path)
-    if not isinstance(saved, DictConfig) or not isinstance(
-        saved.get("model"), DictConfig
-    ):
-        raise ValueError(
-            f"{config_path} must contain the saved Hydra model configuration"
-        )
-    options = _model_options(saved.model, flags, restoring=True)
-    plan = CheckpointPlan.from_config(saved)
-    if plan.seed is None:
-        raise ValueError("The checkpoint's pre-training seed was not recorded")
-    if seed is not None and (type(seed) is not int or seed != plan.seed):
-        raise ValueError(
-            f"Requested seed {seed!r} does not match the recorded seed {plan.seed}"
-        )
-    _validate_prior(saved, options["max_classes"])
-    if config is not None:
-        expected = _model_options(_training_config(config).model, flags, restoring=True)
-        if expected != options:
-            raise ValueError(
-                "Requested model configuration does not match the checkpoint run"
-            )
-    step = plan.total_steps if training_step is None else training_step
-    _positive_int(step, "training_step")
-    model = NanoTabICLv2(**options)
-    load_model(model, path, fixed_step=step, plan=plan)
-    return model.to(select_device(device or "auto")).eval(), step, plan.seed
-
-
-def _validate_prior(config: DictConfig, max_classes: int) -> None:
-    prior_target = f"{load_data.__module__}.{load_data.__qualname__}"
-    if (
-        config.data.get("_target_") != prior_target
-        or config.data.get("dataset") != "prior"
-    ):
-        raise ValueError("Pre-training requires the synthetic prior")
-    prior_classes = config.data.max_classes
-    if type(prior_classes) is not int or not 2 <= prior_classes <= max_classes:
-        raise ValueError("data.max_classes must be supported by the model")
+    return predictions
 
 
 def train_apply(
     method: str = "full",
     dataset: str = "tabpfn_val",
     *,
-    seed: int | None = None,
-    config: str | Path | DictConfig | None = None,
+    seed: int = 42,
+    step: int | None = None,
     checkpoint: str | Path | None = None,
-    training_step: int | None = None,
-    device: str | None = None,
-    out_dir: str | Path | None = None,
-    n_orders: int = N_ORDERS,
-) -> TrainApplyResult:
-    """Train on the prior or restore fixed-step weights, then predict.
+    overrides: Sequence[str] = (),
+    device: str = "auto",
+) -> list[TablePrediction]:
+    """Pre-train or restore a model, then predict the test rows of dataset.
 
-    Defaults come from the training Hydra config (provisionally small, seed 0,
-    1,000 optimizer updates). A skipped optimizer update invalidates a run at
-    that budget. For restoration, the default budget comes from the saved
-    config. An explicit config constrains the restored model architecture.
-    seed sets the fresh pre-training seed or checks the recorded restore seed.
-    out_dir saves fresh weights and their resolved config for later restoration.
+    Args:
+        method: full, no_target_embedding or no_qassmax.
+        dataset: tabpfn_val (2 splits, 8 column orders) or needle.
+        seed: the training seed; a restored run must have it.
+        step: use the weights from this step (default: the last step).
+        checkpoint: a run folder to restore. None trains a new run into
+            runs/<method>/seed_<seed> first (fails if that folder has a run).
+        overrides: Hydra overrides for a new run, e.g. ["model=tiny"].
+        device: where to predict; training uses the config's device.
     """
     method = method.replace(" ", "_")
     if method not in METHODS:
-        raise ValueError(
-            f"Unknown method {method!r}; expected one of {', '.join(METHODS)}"
-        )
-    flags = METHODS[method]
-    for name, enabled in flags.items():
-        if not enabled and name not in inspect.signature(NanoTabICLv2).parameters:
-            raise RuntimeError(
-                f"The requested method requires the pending {name} switch"
-            )
+        raise ValueError(f"Unknown method {method!r}, expected one of {list(METHODS)}")
+    if dataset not in DATASETS:
+        raise ValueError(f"Unknown dataset {dataset!r}, expected one of {DATASETS}")
+    if checkpoint is None:
+        checkpoint = Path("runs") / method / f"seed_{seed}"
+        train(method, seed, checkpoint, overrides)
+    elif overrides:
+        raise ValueError("overrides only change a new run, not a checkpoint")
 
-    _positive_int(n_orders, "n_orders")
-    if training_step is not None:
-        _positive_int(training_step, "training_step")
-    tables = _benchmark(dataset)
-    checkpointer = None
-    if checkpoint is not None:
-        if out_dir is not None:
-            raise ValueError("out_dir applies to fresh pre-training")
-        model, step, train_seed = _restore(
-            Path(checkpoint), config, flags, training_step, seed, device
-        )
-        inference = nullcontext()
-    else:
-        cfg = _training_config(config)
-        options = _model_options(cfg.model, flags, restoring=False)
-        _validate_prior(cfg, options["max_classes"])
-        if cfg.resume is not None:
-            raise ValueError("Fresh pre-training requires resume=null")
-        _positive_int(cfg.accum_steps, "accum_steps")
-        step = (
-            cfg.epochs * cfg.steps_per_epoch if training_step is None else training_step
-        )
-        _positive_int(step, "training_step")
-        path = Path(out_dir) if out_dir is not None else None
-        if path is not None and (
-            (path / CHECKPOINT_CONFIG).exists() or (path / "model.pt").exists()
-        ):
-            raise FileExistsError(f"Training output already exists in {path}")
-        train_seed = cfg.cfg.seed if seed is None else seed
-        if type(train_seed) is not int or not 0 <= train_seed < 2**32:
-            raise ValueError("seed must be an integer in 0..2**32-1")
-        cfg.cfg.seed = train_seed
-        cfg.device = device or cfg.device
-        if training_step is not None:
-            cfg.epochs, cfg.steps_per_epoch = 1, step
-        cfg.evaluator = None
-        for name in flags.keys() & options.keys():
-            cfg.model[name] = options[name]
-        plan = CheckpointPlan.from_config(cfg)
-        if plan.checkpoint_steps and path is None:
-            raise ValueError(
-                "checkpoint_steps requires out_dir for the scheduled weights"
-            )
-        if path is not None:
-            save_checkpoint_config(cfg, path, plan)
-            checkpointer = Checkpointer(path, cfg.checkpoint_every_min, plan=plan)
-        set_seed(train_seed)
-        model = NanoTabICLv2(**options)
-        trainer = build_trainer(
-            model,
-            instantiate(cfg.criterion),
-            instantiate(cfg.optimizer),
-            instantiate(cfg.scheduler),
-            total_steps=step,
-            device=cfg.device,
-            accum_steps=cfg.accum_steps,
-            clip_norm=cfg.clip_norm,
-            precision=cfg.precision,
-        )
-        trainer.train_epoch(
-            iter(instantiate(cfg.data)), step, checkpointer=checkpointer
-        )
-        updates = trainer.optimizer_updates
-        if updates != step:
-            raise RuntimeError(
-                f"Pre-training completed {updates} optimizer updates, expected {step}"
-            )
-        inference = trainer.inference()
-    with inference:
-        if checkpointer is not None:
-            checkpointer.save_model(trainer)
-        results = _apply(model, dataset, tables(), n_orders)
-    return TrainApplyResult(method, dataset, step, train_seed, results)
+    model, max_classes = restore(method, seed, Path(checkpoint), step)
+    model.to(select_device(device)).eval()
+    return predict(model, dataset, max_classes)
 
 
-def _apply(
-    model: NanoTabICLv2,
-    dataset: str,
-    tables: BenchmarkRows,
-    n_orders: int,
-) -> list[TablePredictions]:
-    results = []
-    for split_seed, table in tables:
-        if isinstance(table, TablePredictions):
-            results.append(table)
-            continue
-        result = TablePredictions(
-            make_table_id(dataset, table.dataset_id),
-            split_seed,
-            "ok",
-            y_true=table.y_test,
-        )
-        n_classes = int(table.y_train.max()) + 1
-        max_classes = model.y_embed_icl.in_features
-        if not 2 <= n_classes <= max_classes:
-            result.status = "skipped"
-            result.error = (
-                f"{n_classes} training classes; model supports 2 to {max_classes}"
-            )
-        else:
-            try:
-                probabilities = predict_proba(model, table, n_orders)
-                if not torch.isfinite(probabilities).all():
-                    raise ValueError("non-finite probabilities")
-            except Exception as error:
-                result.status = "error"
-                result.error = f"{type(error).__name__}: {error}"
-            else:
-                result.class_ids = torch.arange(n_classes)
-                result.predictions = probabilities.argmax(dim=1)
-                result.probabilities = probabilities
-        results.append(result)
-    if not results:
-        raise RuntimeError(f"No tables were returned for {dataset}")
-    return results
-
-
-def _cli_main(
+def _cli(
     cfg: Run,
     method: str = "full",
     dataset: str = "tabpfn_val",
-    config: str | None = None,
+    seed: int = 42,
+    step: int | None = None,
     checkpoint: str | None = None,
-    seed: int | None = None,
-    training_step: int | None = None,
-    device: str | None = None,
-    n_orders: int = N_ORDERS,
+    device: str = "auto",
 ) -> None:
-    output = get_output_dir()
-    result = train_apply(
-        method,
-        dataset,
-        seed=seed,
-        config=config,
-        checkpoint=checkpoint,
-        training_step=training_step,
-        device=device,
-        n_orders=n_orders,
-        out_dir=output / "training" if checkpoint is None else None,
+    predictions = train_apply(
+        method, dataset, seed=seed, step=step, checkpoint=checkpoint, device=device
     )
-    path = output / "predictions.pt"
-    torch.save(asdict(result), path)
-    for table in result.tables:
-        if table.status != "ok":
-            print(
-                f"{table.table_id} (split {table.split_seed}): {table.status}: {table.error}"
-            )
-    print(f"Saved {len(result.tables)} table results to {path}")
-    if any(table.status == "error" for table in result.tables):
-        raise SystemExit(1)
+    out = get_output_dir() / "predictions.pt"
+    torch.save([asdict(p) for p in predictions], out)
+    print(f"Saved predictions for {len(predictions)} tables to {out}")
+
+
+store(
+    builds(_cli, cfg=RunConfig, populate_full_signature=True),
+    name="train_apply_root",
+    hydra_defaults=["_self_", {"cfg": "base"}, {"cfg/wandb": None}, {"cfg/job": None}],
+)
 
 
 def cli() -> None:
-    import tabicl_reproduction.cluster.jobs  # noqa: F401
-    from tabicl_reproduction.training import stores  # noqa: F401
+    import tabicl_reproduction.cluster.jobs  # noqa: F401  (cfg/job presets)
 
-    store(
-        builds(_cli_main, cfg=RunConfig, populate_full_signature=True),
-        name="train_apply_root",
-        hydra_defaults=[
-            "_self_",
-            {"cfg": "base"},
-            {"cfg/wandb": None},
-            {"cfg/job": None},
-        ],
-    )
+    # A SLURM job reruns this command line, so the job finds this config too.
     sys.argv[1:1] = ["-cn", "train_apply_root"]
-    run(_cli_main, seed_fn=set_seed)
+    run(_cli, seed_fn=set_seed)
+
+
+if __name__ == "__main__":
+    cli()

@@ -100,21 +100,15 @@ class Trainer:
         if callable(method):
             method()
 
-    @property
-    def optimizer_updates(self) -> int:
-        return self.step - self.skipped_steps
-
     @contextlib.contextmanager
-    def inference(self, *, preserve_weights: bool = False) -> Generator[None]:
+    def inference(self) -> Generator[None]:
         """Model and optimizer in evaluation mode (the weights to evaluate and ship)."""
         was_training = self.model.training
-        # Schedule-free mode changes use in-place interpolation. Preserve the
-        # exact training parameters when saving an intermediate checkpoint.
+        # Switching a schedule-free optimizer to eval and back moves the
+        # weights with rounding errors, so keep an exact copy to put back.
         weights = (
             [(p, p.detach().clone()) for p in self.model.parameters()]
-            if preserve_weights
-            and was_training
-            and callable(getattr(self.optimizer, "eval", None))
+            if was_training
             else []
         )
         self.model.eval()
@@ -317,7 +311,7 @@ class Trainer:
                 if checkpointer is not None:
                     checkpointer.save(self)
                     # The weights so far, usable even if the run never resumes.
-                    checkpointer.save_model(self, completed=False)
+                    checkpointer.save_model(self)
                 print(f"Stopped at step {self.step}; resume from the checkpoint.")
                 return "stopped"
             self.epoch += 1
@@ -376,7 +370,7 @@ class Trainer:
         }
 
     def load_state_dict(self, state: dict[str, Any]) -> None:
-        self.model.load_state_dict(state["model"], strict=True)
+        self.model.load_state_dict(state["model"])
         self.optimizer.load_state_dict(state["optimizer"])
         if self.scheduler is not None and state["scheduler"] is not None:
             self.scheduler.load_state_dict(state["scheduler"])
