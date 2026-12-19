@@ -61,6 +61,9 @@ def evaluate(model: NanoTabICLv2, sizes=SIZES, dataset_seed: int = 0) -> list[di
 
 def run_info(config) -> tuple[str, int]:
     """The method name and training seed of a run, from its saved config."""
+    # The needle experiment compares full and no_qassmax only.
+    if not config.model.get("use_target_aware_embedding", True):
+        raise ValueError("the run has no target-aware embedding; not a needle run")
     # Runs from before the switch have no use_qassmax key; they used QASSMax.
     method = "full" if config.model.get("use_qassmax", True) else "no_qassmax"
     seed = config.cfg.seed

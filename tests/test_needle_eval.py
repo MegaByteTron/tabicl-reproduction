@@ -95,3 +95,7 @@ def test_run_info():
     assert run_info(plain) == ("no_qassmax", 2)
     with pytest.raises(ValueError, match="no seed"):
         run_info(OmegaConf.create({"model": {}, "cfg": {"seed": None}}))
+    # A no_target_embedding run must not be labelled full.
+    no_target = {"model": {"use_target_aware_embedding": False}, "cfg": {"seed": 3}}
+    with pytest.raises(ValueError, match="no target-aware embedding"):
+        run_info(OmegaConf.create(no_target))

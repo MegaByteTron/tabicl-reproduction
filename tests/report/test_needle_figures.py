@@ -44,14 +44,16 @@ def needle_results(runs=RUNS):
     return pd.DataFrame(rows)
 
 
-def test_final_step_is_the_last_one_all_runs_have():
+def test_final_step_is_the_last_one_and_every_run_must_have_it(tmp_path):
     df = needle_results()
     assert final_step(df) == 10
-    # One run stopped early: compare all runs at its last step.
-    df = df[~((df["seed"] == 43) & (df["step"] == 10))]
-    assert final_step(df) == 5
-    with pytest.raises(ValueError, match="no step in common"):
-        final_step(df[~((df["seed"] == 42) & (df["step"] == 5))])
+    assert final_step(df, 5) == 5
+    # One run is missing its last step: refuse instead of falling back to 5.
+    incomplete = df[~((df["seed"] == 43) & (df["step"] == 10))]
+    with pytest.raises(ValueError, match="no results at step 10 for .* seed 43"):
+        final_step(incomplete)
+    with pytest.raises(ValueError, match="at step 10"):
+        plot_curves(incomplete, tmp_path / "needle.pdf", 10)
 
 
 def test_size_label():

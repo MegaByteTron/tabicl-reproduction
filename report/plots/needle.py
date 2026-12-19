@@ -51,13 +51,17 @@ def one_dataset_seed(df: pd.DataFrame) -> int:
     return int(seeds[0])
 
 
-def final_step(df: pd.DataFrame) -> int:
-    """The last step that every (method, seed) run has."""
-    steps = [set(run["step"]) for _, run in df.groupby(["method", "seed"])]
-    common = set.intersection(*steps)
-    if not common:
-        raise ValueError("the runs have no step in common")
-    return max(common)
+def final_step(df: pd.DataFrame, step: int | None = None) -> int:
+    """The step to plot (default: the last one in the results); every
+    (method, seed) run must have it, so a missing run can't go unnoticed."""
+    step = int(df["step"].max()) if step is None else step
+    at_step = df[df["step"] == step]
+    runs = set(zip(df["method"], df["seed"], strict=True))
+    missing = sorted(runs - set(zip(at_step["method"], at_step["seed"], strict=True)))
+    if missing:
+        names = ", ".join(f"{method} seed {seed}" for method, seed in missing)
+        raise ValueError(f"no results at step {step} for {names}")
+    return step
 
 
 def nearest_neighbor_accuracy(sizes, dataset_seed: int) -> list[float]:
@@ -74,8 +78,8 @@ def nearest_neighbor_accuracy(sizes, dataset_seed: int) -> list[float]:
 
 def plot_curves(df: pd.DataFrame, outfile: Path, step: int | None = None) -> plt.Figure:
     """Accuracy and entropy against n_negative at one step (default: the last
-    common one): a thin line per training seed and a thick mean line."""
-    step = final_step(df) if step is None else step
+    one): a thin line per training seed and a thick mean line."""
+    step = final_step(df, step)
     df = df[df["step"] == step]
     # The means are only comparable if every run has the same sizes and both
     # methods have the same seeds.
@@ -178,7 +182,7 @@ def main() -> None:
     parser.add_argument(
         "--runs", type=Path, nargs="*", default=[], help="one run per method"
     )
-    parser.add_argument("--step", type=int, help="default: the last common step")
+    parser.add_argument("--step", type=int, help="default: the last step")
     parser.add_argument(
         "--weights", default="model", help="weights file of --runs at that step"
     )
@@ -187,7 +191,7 @@ def main() -> None:
     args = parser.parse_args()
 
     df = pd.read_csv(args.csv)
-    step = final_step(df) if args.step is None else args.step
+    step = final_step(df, args.step)
     # Check everything before writing anything.
     models, seeds = {}, set()
     for run_dir in args.runs:
