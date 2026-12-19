@@ -151,7 +151,7 @@ Download a model with `wandb artifact get <entity>/<project>/model-<run id>:late
 ### `cfg/job=` (default off)
 
 `cfg/job=<preset>` submits the same command to the SLURM cluster instead of
-running it locally. Presets: `test`, `gpu_2h`, `gpu_5h`, `sweep`. Change a
+running it locally. Presets: `test`, `gpu_2h`, `gpu_5h`. Change a
 preset's resources with `cfg.job.<key>=...`, for example
 `cfg.job.slurm_params.cpus_per_task=8`. See
 [cluster/README.md](../../../cluster/README.md) for what they mean and how to

@@ -108,3 +108,9 @@ def test_weights_load_only_into_the_same_target_embedding_setting(
     other = tiny_model(use_target_aware_embedding=not use_target_aware_embedding)
     with pytest.raises(RuntimeError, match="y_embed_in"):
         load_model(other, tmp_path, "model")
+
+
+def test_final_weights_are_the_default(tmp_path):
+    model = tiny_model()
+    torch.save({"model": model.state_dict(), "step": 9}, tmp_path / "model.pt")
+    assert load_model(tiny_model(), tmp_path) == 9  # no best.pt needed

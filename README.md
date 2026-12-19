@@ -164,12 +164,17 @@ A finished training run is scored on the same tables, with the same code:
 
 ```bash
 uv run python -m tabicl_reproduction.score <run dir> --limit 5    # quick test
-uv run python -m tabicl_reproduction.score <run dir>              # best.pt
-uv run python -m tabicl_reproduction.score <run dir> --weights model  # final weights
+uv run python -m tabicl_reproduction.score <run dir>              # model.pt
+uv run python -m tabicl_reproduction.score <run dir> --weights step_1000 step_2000  # step checkpoints
 ```
 
-This writes `results/tabicl_best.csv` (or `tabicl_model.csv`) and updates
-`results/summary.txt`. Each prediction is the average over 8 column orders,
+It scores tabpfn_val (`--source all` adds the saved prior tables) and writes one
+file per step, `results/ms2_tabpfn/<method>_seed<seed>_step<step>.csv`, for
+example `results/ms2_tabpfn/full_seed42_step1000.csv`, next to the baselines.
+The method (`full`, `no_target_embedding`, `no_qassmax`) and the seed come from
+the run's config. Then it updates `results/ms2_tabpfn/summary.txt`. A step that
+is already scored is refused before anything runs; `model.pt` holds the same
+weights as the last step checkpoint, so it counts as that step. Each prediction is the average over 8 column orders,
 because the model depends on the order of the columns. Run it from the repo
 root (locally, or in the container shell on the cluster), not as a SLURM job:
 a job runs in a temporary copy of the repo, so `results/` would be lost. On a

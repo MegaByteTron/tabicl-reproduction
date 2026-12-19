@@ -29,7 +29,8 @@ Every option, with defaults, output files and resume details: [USAGE.md](USAGE.m
 ## Evaluation
 
 Score saved weights on the benchmark, without training. Use the same model
-config as the run (`model=small`); `weights=best` (default) or `weights=model`:
+config as the run (`model=small`); `weights=model` (default, the final weights),
+`weights=step_1000` (a step checkpoint) or `weights=best`:
 
 ```bash
 uv run python scripts/evaluate.py model=small checkpoint=<run dir>
