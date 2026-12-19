@@ -56,6 +56,31 @@ total number of optimizer steps), `accum_steps` (8), `clip_norm` (1.0),
 - `eval_datasets.jsonl`: per-dataset scores at every evaluation
 - `.hydra/`: the config of the run; `hparams.yaml`: the resolved config
 
+## What is logged (metrics.csv and W&B)
+
+The same metrics go to `metrics.csv` and, when it is on, to W&B. Give runs a
+name you can find again, e.g. `experiment.name=no_qassmax_seed1` (the default
+is just `run`). W&B also shows the command, the git commit, the GPU and the
+full config of every run.
+
+| Metric | Meaning |
+|---|---|
+| `train/loss`, `train/accuracy` | Mean over the tables since the last log line (every `log_every_n_steps`) |
+| `train/lr` | Learning rate; with `adamw_sf` it rises linearly during its 200 warmup steps |
+| `train/grad_norm` | Gradient norm before clipping |
+| `train/skipped_steps`, `train/nonfinite_losses` | Updates skipped (NaN/inf gradient) and tables with a NaN/inf loss; should stay 0 |
+| `prior/n_rows`, `prior/n_features`, `prior/n_classes` | Average size of the generated tables |
+| `time/data`, `time/compute` | Seconds spent waiting for tables vs. training on them; if `data` is larger, the CPUs are the bottleneck (more `--cpus-per-task`) |
+| `speed/tables_per_sec`, `time/train_total`, `progress/tables_seen` | Throughput, total training time, tables seen |
+| `gpu/mem_peak_gb` | Peak GPU memory since the last log line |
+| `epoch/loss`, `epoch/accuracy` | Mean over one evaluation interval (`eval_every_n_steps`) |
+| `eval/*` | Mean benchmark scores (only with `evaluator=tabpfn_val`) |
+
+**Quick check of a finished run** (e.g. in the W&B run's Overview → Summary):
+state "Finished", `trainer/global_step` = `max_steps - 1` (W&B counts from 0),
+`train/loss` falling and not NaN, `train/skipped_steps` 0, `time/data` and
+`time/compute` above 0, and the command and git commit you expected.
+
 ## Resume
 
 A new run refuses to start in a folder that already has checkpoints. The seed is
