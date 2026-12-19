@@ -26,7 +26,7 @@ GROUPS = {
     "logger": ["wandb", "none"],
     "trainer": ["default"],
     "data": ["prior"],
-    "experiment": ["default"],
+    "experiment": ["default", "ms2"],
 }
 
 
@@ -132,3 +132,24 @@ def test_evaluate_root_needs_a_checkpoint():
     cfg = make_cfg("evaluate")
     assert OmegaConf.is_missing(cfg, "checkpoint")
     assert cfg.weights == "best" and cfg.evaluator.max_classes == 10
+
+
+def test_ms2_preset_is_the_default_with_the_ms2_protocol():
+    cfg = make_cfg("train", "experiment=ms2")
+    experiment = instantiate(cfg.experiment, run_dir="somewhere")
+    assert isinstance(experiment, Experiment)
+    # Same budget for every variant, weights every 1k steps, no selection.
+    assert (experiment.max_steps, experiment.save_every) == (10_000, 1000)
+    assert experiment.eval_every_n_steps == experiment.checkpoint_every_n_steps == 1000
+    assert instantiate(cfg.evaluator) is None  # nothing is chosen on tabpfn_val
+    # Everything else is the default experiment.
+    default = instantiate(make_cfg("train").experiment, run_dir="somewhere")
+    changed = {"max_steps", "save_every", "eval_every_n_steps"}
+    changed |= {"checkpoint_every_n_steps"}
+    for field in Experiment.__dataclass_fields__:
+        if field not in changed:
+            assert getattr(experiment, field) == getattr(default, field), field
+    # The run folder is still Hydra's output folder.
+    assert "run_dir: ${hydra:runtime.output_dir}" in OmegaConf.to_yaml(
+        make_cfg("train", "experiment=ms2")
+    )

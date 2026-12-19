@@ -1,4 +1,5 @@
 import math
+from collections.abc import Callable
 
 import torch
 from torch import nn
@@ -19,10 +20,14 @@ class NanoTabICLv2(nn.Module):
         feature_group_size: int = 3,
         n_cls_cols: int = 4,
         n_cls_rows: int = 128,
+        *,  # switches by name only, so a positional call can't swap them
+        use_target_aware_embedding: bool = True,
+        use_qassmax: bool = True,
     ):
         # classification: max_classes = out_dim (= 10 typically); regression: max_classes = 0, out_dim = n_quantiles
         super().__init__()
         self.feature_group_size = feature_group_size
+        self.use_target_aware_embedding = use_target_aware_embedding
         icl_dim = embed_dim * n_cls_cols
 
         self.x_embed = nn.Linear(feature_group_size, embed_dim)
@@ -31,6 +36,10 @@ class NanoTabICLv2(nn.Module):
             if max_classes > 0
             else nn.Linear(1, embed_dim)
         )
+        if not use_target_aware_embedding:
+            # Built and then dropped, so both settings use the same random
+            # numbers: one seed gives the same other weights and training data.
+            del self.y_embed_in  # unregister: strict loading must fail
         self.y_embed_icl = (
             ClassEmbedding(max_classes, icl_dim)
             if max_classes > 0
@@ -62,6 +71,16 @@ class NanoTabICLv2(nn.Module):
                 for _ in range(icl_num_blocks)
             ]
         )
+        if not use_qassmax:
+            # Built and then dropped, so both settings use the same random
+            # numbers: one seed gives the same other weights and training data.
+            for block in list(self.modules()):
+                if (
+                    isinstance(block, TransformerBlock)
+                    and block.ssmax_layer is not None
+                ):
+                    del block.ssmax_layer  # unregister: strict loading must fail
+                    block.ssmax_layer = None
 
         self.row_cls_tokens = nn.Parameter(
             0.02 * torch.randn(1, 1, n_cls_cols, embed_dim)
@@ -91,7 +110,8 @@ class NanoTabICLv2(nn.Module):
             dim=-1,
         )
         emb = self.x_embed(x)  # emb.shape = (n_batch, n_rows, n_cols, embed_dim)
-        emb[:, :n_train] += self.y_embed_in(y[:, :, None, None])
+        if self.use_target_aware_embedding:
+            emb[:, :n_train] += self.y_embed_in(y[:, :, None, None])
 
         # ----- TF_col: induced self-attention within each column
         for block in self.col_blocks:
@@ -187,6 +207,10 @@ class InducedTransformerBlock(TableAttnBase):
 
 
 class TransformerBlock(nn.MultiheadAttention, TableAttnBase):
+    # Optional callback, called with the per-head (q, k) right before the
+    # attention; entropy.py uses it to read the attention weights.
+    inspect: Callable[[torch.Tensor, torch.Tensor], None] | None = None
+
     def __init__(
         self,
         embed_dim: int,
@@ -240,6 +264,8 @@ class TransformerBlock(nn.MultiheadAttention, TableAttnBase):
         q, k = (
             t if self.rope is None else self.rope(t) for t in [q, k]
         )  # RoPE (optional)
+        if self.inspect is not None:
+            self.inspect(q, k)
 
         # attention with heads in batch dim (maybe needed for FlashAttention) -> put the head dim back -> out projection
         attn_output = nn.functional.scaled_dot_product_attention(
@@ -297,6 +323,10 @@ class QASSMax(
         nn.init.zeros_(self.query_mlp[-1].bias)
 
     def forward(self, q: torch.Tensor, n: int) -> torch.Tensor:
+        """Scale queries: q * base_mlp(log n) * (1 + tanh(query_mlp(q))).
+
+        n is the number of keys each query attends to (the training rows).
+        """
         batch_size, num_heads, seq_len, head_dim = q.shape
         logn = q.new_tensor(math.log(max(1, n))).view(1, 1)
         return (

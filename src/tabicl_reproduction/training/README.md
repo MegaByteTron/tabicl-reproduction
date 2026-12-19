@@ -50,12 +50,16 @@ total number of optimizer steps), `accum_steps` (8), `clip_norm` (1.0),
 `outputs/runs/<date>/<time>/` (printed at the start) contains:
 
 - `metrics.csv`: all logged metrics (read it with `pandas.read_csv`)
-- `checkpoints/last.ckpt` (periodic), `best.ckpt` (best `eval/log_loss`, only with
+- `checkpoints/last.ckpt` (periodic), `step_<N>.ckpt` (every `experiment.save_every`
+  steps, off by default; for comparing variants at the same steps), `best.ckpt` (best `eval/log_loss`, only with
   an evaluator), `on_exception.ckpt` (SIGTERM, Ctrl-C or crash)
 - `eval_datasets.jsonl`: per-dataset scores at every evaluation
 - `.hydra/`: the config of the run; `hparams.yaml`: the resolved config
 
 ## Resume
+
+A new run refuses to start in a folder that already has checkpoints. The seed is
+stored in every checkpoint, and a resume with another `experiment.seed` is refused.
 
 `experiment.resume=<run dir>` starts a **new** run folder and continues from the
 newer of `on_exception.ckpt` and `last.ckpt` of the old one (a `.ckpt` file also
@@ -65,7 +69,8 @@ to train 500 more steps after 1000, set `experiment.max_steps=1500`.
 ## Evaluation
 
 Score saved weights on the benchmark without training. Use the model config of the
-run; `weights=best` (default) or `weights=last`:
+run; `weights=best` (default), `weights=last` or `weights=step_1000` (a step
+checkpoint, see `experiment.save_every`):
 
 ```bash
 uv run python -m scripts.evaluate model=small checkpoint=<run dir>
@@ -73,6 +78,11 @@ uv run python -m scripts.evaluate model=small checkpoint=<run dir>
 
 It writes `eval.json` (summary and one row per dataset) to its own run folder.
 Old run folders (`best.pt`, `model.pt`) still load.
+
+`experiment=ms2` is the MS2 protocol: 10k steps, `step_<N>.ckpt` every 1000 steps, no
+evaluator, so no checkpoint is chosen on tabpfn_val. `score`, `needle_eval` and
+`train_apply` (see the top-level README) read these runs, and runs from before the
+Lightning refactor, through `run_info()` in `training/evaluate.py`.
 
 ## How it fits together
 

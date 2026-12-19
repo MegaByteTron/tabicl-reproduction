@@ -37,6 +37,7 @@ class TabICLModule(L.LightningModule):
         max_bad_steps: int = 10,
         log_every_n_steps: int = 10,
         criterion: nn.Module | None = None,
+        seed: int | None = None,
     ):
         super().__init__()
         self.model = model
@@ -47,6 +48,7 @@ class TabICLModule(L.LightningModule):
         self.clip_norm = clip_norm
         self.max_bad_steps = max_bad_steps
         self.log_every_n_steps = log_every_n_steps
+        self.seed = seed  # stored in every checkpoint; a resume must keep it
         # A test class that never occurs in training has label -1.
         self.criterion = criterion or nn.CrossEntropyLoss(ignore_index=-1)
 
@@ -77,6 +79,14 @@ class TabICLModule(L.LightningModule):
     def inference(self) -> Generator[None]:
         """Model and optimizer in evaluation mode (the weights to evaluate and ship)."""
         was_training = self.model.training
+        # Switching a schedule-free optimizer to eval and back moves the
+        # weights with rounding errors, so keep an exact copy to put back.
+        optimizer = self.trainer.optimizers[0] if self._trainer is not None else None
+        weights = (
+            [(p, p.detach().clone()) for p in self.model.parameters()]
+            if was_training and callable(getattr(optimizer, "eval", None))
+            else []
+        )
         self.model.eval()
         self._set_optimizer_mode(train=False)
         try:
@@ -85,6 +95,9 @@ class TabICLModule(L.LightningModule):
             if was_training:
                 self.model.train()
                 self._set_optimizer_mode(train=True)
+                with torch.no_grad():
+                    for parameter, saved in weights:
+                        parameter.copy_(saved)
 
     def on_train_start(self) -> None:
         self._set_optimizer_mode(train=True)
@@ -252,14 +265,16 @@ class TabICLModule(L.LightningModule):
     # ----- checkpoints -----
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        checkpoint["seed"] = self.seed
         checkpoint["tabicl_state"] = {
             "tables_seen": self.tables_seen,
             "skipped_steps": self.skipped_steps,
             "train_time": self.train_time,
             "bad_in_a_row": self._bad_in_a_row,
         }
-        optimizer = self.trainer.optimizers[0]
-        if callable(getattr(optimizer, "eval", None)):
+        # No optimizer yet if the run fails while loading its resume checkpoint.
+        optimizers = self.trainer.optimizers
+        if optimizers and callable(getattr(optimizers[0], "eval", None)):
             # Schedule-free optimizers keep the weights to evaluate apart from
             # the training weights; load_model prefers these averaged weights.
             # Switching modes rewrites the parameters in place, so first copy
@@ -274,6 +289,12 @@ class TabICLModule(L.LightningModule):
                 }
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        # Checkpoints from before the seed was saved have none.
+        saved_seed = checkpoint.get("seed")
+        if saved_seed is not None and saved_seed != self.seed:
+            raise ValueError(
+                f"checkpoint was trained with seed {saved_seed}, not {self.seed}"
+            )
         state = checkpoint["tabicl_state"]
         self.tables_seen = state["tables_seen"]
         self.skipped_steps = state["skipped_steps"]

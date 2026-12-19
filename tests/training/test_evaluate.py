@@ -4,7 +4,12 @@ from functools import partial
 import pytest
 import torch
 
-from tabicl_reproduction.training.evaluate import evaluate, load_model
+from tabicl_reproduction.training.evaluate import (
+    evaluate,
+    load_model,
+    run_info,
+    saved_seed,
+)
 from tabicl_reproduction.training.evaluator import Evaluator
 
 from .conftest import tiny_model
@@ -98,3 +103,43 @@ def test_evaluate_writes_eval_json(make_sample, tmp_path):
     saved = json.loads((out / "eval.json").read_text())
     assert saved["step"] == 2
     assert saved["summary"]["n_datasets"] == 2 == len(result["datasets"])
+
+
+def test_load_step_checkpoint_and_legacy_step_file(tmp_path):
+    new, old = perturbed_state(), {k: v * 3 for k, v in perturbed_state().items()}
+    lightning_checkpoint(tmp_path / "checkpoints" / "step_10.ckpt", new, step=10)
+    torch.save({"model": old, "step": 20, "seed": 5}, tmp_path / "step_20.pt")
+
+    model = tiny_model()
+    assert load_model(model, tmp_path, weights="step_10") == 10
+    assert_loaded(model, new)
+    assert load_model(model, tmp_path, weights="step_20") == 20
+    assert_loaded(model, old)
+    with pytest.raises(FileNotFoundError):
+        load_model(model, tmp_path, weights="step_30")
+
+
+def test_saved_seed(tmp_path):
+    state = perturbed_state()
+    lightning_checkpoint(tmp_path / "checkpoints" / "step_10.ckpt", state, step=10)
+    seeded = torch.load(tmp_path / "checkpoints" / "step_10.ckpt", weights_only=True)
+    seeded["seed"] = 3
+    torch.save(seeded, tmp_path / "checkpoints" / "step_10.ckpt")
+    lightning_checkpoint(tmp_path / "checkpoints" / "last.ckpt", state)
+    torch.save({"model": state, "step": 20, "seed": 5}, tmp_path / "step_20.pt")
+    torch.save({"model": state, "step": 9}, tmp_path / "model.pt")
+
+    assert saved_seed(tmp_path, "step_10") == 3
+    assert saved_seed(tmp_path / "checkpoints" / "step_10.ckpt") == 3
+    assert saved_seed(tmp_path, "step_20") == 5  # legacy layout
+    assert saved_seed(tmp_path, "last") is None  # recorded no seed
+    assert saved_seed(tmp_path, "model") is None
+
+
+@pytest.mark.parametrize("layout", ["new", "old"])
+def test_run_info_reads_both_run_layouts(tmp_path, make_run, layout):
+    # old: runs trained before the Lightning refactor (cfg.seed, epochs * steps_per_epoch)
+    make_run(tmp_path, {"model": 20}, seed=5, layout=layout, use_qassmax=False)
+    info = run_info(tmp_path)
+    assert (info.seed, info.total_steps) == (5, 20)
+    assert info.config.model.use_qassmax is False

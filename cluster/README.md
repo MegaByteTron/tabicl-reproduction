@@ -17,6 +17,9 @@ training. Everything after the script name is a normal config override, the
 same as locally (`optimizer=muon`, `experiment.max_steps=5000`,
 `evaluator=tabpfn_val`, ...).
 
+MS2 runs (step checkpoints every 1000 steps for comparing variants) use the
+same line: `sbatch cluster/train.sbatch experiment=ms2 experiment.seed=1 model.use_qassmax=false`.
+
 - Log: `outputs/slurm/<jobid>.out`
 - Results: `outputs/runs/<date>/<time>/`, holding `metrics.csv`, the
   `checkpoints/` folder and the config in `.hydra/`. Live curves are on W&B.

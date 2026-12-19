@@ -18,7 +18,11 @@ from lightning.pytorch.plugins.environments import SLURMEnvironment
 from torch import nn
 from torch.utils.data import DataLoader
 
-from tabicl_reproduction.training.callbacks import EvaluatorCallback, RNGStateCallback
+from tabicl_reproduction.training.callbacks import (
+    EvaluatorCallback,
+    RNGStateCallback,
+    StepCheckpoint,
+)
 from tabicl_reproduction.training.module import TabICLModule
 
 
@@ -39,6 +43,9 @@ class Experiment:
     eval_every_n_steps: int = 100
     log_every_n_steps: int = 10
     checkpoint_every_n_steps: int = 100
+    # Save the weights every N optimizer steps as checkpoints/step_<N>.ckpt, to
+    # compare variants at the same steps; 0 = off.
+    save_every: int = 0
     resume: str | None = None  # run directory or .ckpt file
     run_dir: str = "outputs/run"
 
@@ -98,12 +105,15 @@ def train(
     "auto", "bf16", "fp32" or a Lightning string. config is the resolved run
     configuration for the loggers (W&B config, hparams.yaml); the caller makes it.
     """
+    run_dir = Path(experiment.run_dir)
+    checkpoint_dir = run_dir / "checkpoints"
+    if experiment.resume is None and any(checkpoint_dir.glob("*.ckpt")):
+        # A second run would overwrite this run's weights.
+        raise FileExistsError(f"{run_dir} already has a run; resume or move it")
     L.seed_everything(experiment.seed)
     # Faster float32 matmuls on Ampere+ GPUs with negligible precision loss.
     torch.set_float32_matmul_precision("high")
 
-    run_dir = Path(experiment.run_dir)
-    checkpoint_dir = run_dir / "checkpoints"
     accum = experiment.accum_steps
 
     module = TabICLModule(
@@ -115,6 +125,7 @@ def train(
         clip_norm=experiment.clip_norm,
         max_bad_steps=experiment.max_bad_steps,
         log_every_n_steps=experiment.log_every_n_steps,
+        seed=experiment.seed,
     )
 
     callbacks: list[L.Callback] = [
@@ -130,6 +141,8 @@ def train(
         # SIGTERM into an exception after the current table.
         OnExceptionCheckpoint(dirpath=checkpoint_dir),
     ]
+    if experiment.save_every > 0:
+        callbacks.append(StepCheckpoint(checkpoint_dir, experiment.save_every))
     if evaluator is not None:
         callbacks += [
             EvaluatorCallback(evaluator, run_dir),

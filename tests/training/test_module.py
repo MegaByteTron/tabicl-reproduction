@@ -249,3 +249,15 @@ def test_muon_optimizer_steps_and_resumes(table_loader, tmp_path):
     )  # fmt: skip
     trainer.fit(resumed, table_loader(), ckpt_path=str(tmp_path / "muon.ckpt"))
     assert trainer.global_step == 4 and resumed.tables_seen == 4
+
+
+def test_inference_restores_schedule_free_weights_exactly(table_loader):
+    module = make_module(partial(schedulefree.AdamWScheduleFree, lr=1e-2))
+    fit(module, table_loader(3))
+
+    before = [p.detach().clone() for p in module.model.parameters()]
+    for _ in range(3):  # rounding errors would pile up over repeated switches
+        with module.inference():
+            pass
+    for a, b in zip(before, module.model.parameters(), strict=True):
+        assert torch.equal(a, b)

@@ -10,11 +10,14 @@ The model config must be the one the run was trained with.
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import lightning as L
 import torch
+from hydra_zen import load_from_yaml
+from omegaconf import DictConfig
 from torch import nn
 
 from tabicl_reproduction.training.evaluator import Evaluator
@@ -30,22 +33,49 @@ def select_device(name: str = "auto") -> torch.device:
     return torch.device("cpu")
 
 
+def resolve_weights_path(path: str | Path, weights: str = "best") -> Path:
+    """The weights file for a run directory (or the file itself).
+
+    - .ckpt/.pt file: itself.
+    - Directory: checkpoints/<weights>.ckpt, else the legacy <weights>.pt.
+      weights is "best", "last" or "step_<N>"; the legacy name "model" means
+      "last" for .ckpt files and model.pt for legacy runs.
+    """
+    path = Path(path)
+    if not path.is_dir():
+        return path
+    name = "last" if weights == "model" else weights
+    ckpt = path / "checkpoints" / f"{name}.ckpt"
+    return ckpt if ckpt.exists() else path / f"{weights}.pt"
+
+
+def saved_seed(path: str | Path, weights: str = "best") -> int | None:
+    """The seed a checkpoint was trained with; None if it did not record one."""
+    state = torch.load(
+        resolve_weights_path(path, weights), map_location="cpu", weights_only=True
+    )
+    return state.get("seed")
+
+
+def saved_step(path: str | Path, weights: str = "best") -> int:
+    """The optimizer step a checkpoint was saved at, without building a model."""
+    path = resolve_weights_path(path, weights)
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    return state["global_step"] if path.suffix == ".ckpt" else state["step"]
+
+
 def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int:
     """Load trained weights into model and return the step they were saved at.
 
-    path is a run directory, a Lightning .ckpt file or a legacy .pt file.
-    - Directory: checkpoints/<weights>.ckpt, else the legacy <weights>.pt.
-      weights is "best" or "last"; the legacy name "model" means "last".
+    path is a run directory, a Lightning .ckpt file or a legacy .pt file; see
+    resolve_weights_path for how a directory is searched ("step_<N>" finds
+    checkpoints/step_<N>.ckpt or the legacy step_<N>.pt).
     - .ckpt: the averaged weights that schedule-free optimizers evaluate at
       (eval_state_dict) if present, else the model's state_dict.
     - .pt: {"model": state_dict, "step": step}, written by the old Trainer.
     Needs no Trainer, so it also works for inference.
     """
-    path = Path(path)
-    if path.is_dir():
-        name = "last" if weights == "model" else weights
-        ckpt = path / "checkpoints" / f"{name}.ckpt"
-        path = ckpt if ckpt.exists() else path / f"{weights}.pt"
+    path = resolve_weights_path(path, weights)
     state = torch.load(path, map_location="cpu", weights_only=True)
     if path.suffix != ".ckpt":
         model.load_state_dict(state["model"])
@@ -60,6 +90,30 @@ def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int
         }
     model.load_state_dict(weights_state)
     return state["global_step"]
+
+
+@dataclass
+class RunInfo:
+    """What a run's saved config says: config.model builds its model."""
+
+    config: DictConfig
+    seed: int | None
+    total_steps: int
+
+
+def run_info(run_dir: str | Path) -> RunInfo:
+    """Config, seed and number of optimizer steps of a training run.
+
+    Reads <run_dir>/.hydra/config.yaml in both layouts: the Lightning runs
+    (experiment.seed, experiment.max_steps) and the runs trained before the
+    Lightning refactor (cfg.seed, epochs * steps_per_epoch), so their weights
+    can still be scored. config.model is the model config in both.
+    """
+    config = load_from_yaml(Path(run_dir) / ".hydra" / "config.yaml")
+    assert isinstance(config, DictConfig)
+    if "experiment" in config:
+        return RunInfo(config, config.experiment.seed, config.experiment.max_steps)
+    return RunInfo(config, config.cfg.seed, config.epochs * config.steps_per_epoch)
 
 
 def evaluate(

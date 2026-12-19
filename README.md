@@ -126,6 +126,31 @@ uv run python -m tabicl_reproduction.baselines          # full run + summary
 cluster), so every model is scored on the same tables.
 `load_data("tabpfn_val", split_seed=1)` gives a second train/test split.
 
+For the OpenML baselines alone, run from the repo root with a fresh output
+directory. Both commands score split seeds 0 and 1, with at most 2,048
+training rows per dataset. The smoke command uses the first 20 datasets.
+
+```bash
+uv run python -m tabicl_reproduction.baselines --source tabpfn_val --limit 20 --out results_ms2_tabpfn_smoke
+uv run python -m tabicl_reproduction.baselines --source tabpfn_val --out results_ms2_tabpfn
+```
+
+The cache holds `<dataset>/features.parquet` and `<dataset>/target.parquet`
+under `TABICL_DATASETS_DIR` when set, `.cache/datasets` locally, or
+`/home/space/datasets` in a SLURM job. The runner downloads missing datasets.
+New cache entries include categorical column names. Legacy entries without
+that list need access to the OpenML feature metadata, which OpenML can also
+serve from its local metadata cache.
+
+On OpenML, each baseline fits its preprocessing on the training rows of each
+split. Missing categorical values have their own one-hot indicator. Unseen
+categories produce an all-zero block. Numeric nulls use the training mean,
+and only k-NN and logistic regression scale the numeric columns. All four
+estimators receive dense input. TabICL continues to use integer codes, and
+the results report the original feature count. OpenML fit or prediction
+errors are logged, recorded as skipped rows, and give the command a failing
+exit status.
+
 To share the tables, copy the folder to the cluster and make it readable:
 
 ```bash
@@ -139,16 +164,35 @@ A finished training run is scored on the same tables, with the same code:
 
 ```bash
 uv run python -m tabicl_reproduction.score <run dir> --limit 5    # quick test
-uv run python -m tabicl_reproduction.score <run dir>              # checkpoints/best.ckpt
-uv run python -m tabicl_reproduction.score <run dir> --weights last   # last weights
+uv run python -m tabicl_reproduction.score <run dir>              # last weights (checkpoints/last.ckpt)
+uv run python -m tabicl_reproduction.score <run dir> --weights step_1000 step_2000  # step checkpoints
 ```
 
-This writes `results/tabicl_best.csv` (or `tabicl_last.csv`) and updates
-`results/summary.txt`. Each prediction is the average over 8 column orders,
+It scores tabpfn_val (`--source all` adds the saved prior tables) and writes one
+file per step, `results/ms2_tabpfn/<method>_seed<seed>_step<step>.csv`, for
+example `results/ms2_tabpfn/full_seed42_step1000.csv`, next to the baselines.
+Step checkpoints exist when the run was trained with `experiment.save_every=1000`
+(`experiment=ms2`: 10k steps, weights every 1k, the same budget for every variant;
+`sbatch cluster/train.sbatch experiment=ms2 experiment.seed=1 model.use_qassmax=false`).
+Runs trained before the Lightning refactor (`cfg.seed`, `step_<N>.pt`) are read too. The method (`full`, `no_target_embedding`, `no_qassmax`)
+and the seed come from the run's config and the checkpoint. Then it updates
+`results/ms2_tabpfn/summary.txt`. A step that is already scored is refused before
+anything runs. Each prediction is the average over 8 column orders,
 because the model depends on the order of the columns. Run it from the repo
 root (locally, or in the container shell on the cluster), not as a SLURM job:
 the results are written to `results/` of your checkout. On a
 GPU, add `--device cuda`.
+
+The needle experiment and the task sheet's `train_apply` use the same runs:
+
+```bash
+uv run python -m tabicl_reproduction.needle_eval <run dir> --weights step_10000
+uv run python -m tabicl_reproduction.train_apply method=no_qassmax checkpoint=<run dir> step=10000
+```
+
+Without `checkpoint=`, `train_apply` first trains the method with `experiment=ms2`
+into `runs/<method>/seed_<seed>`; predictions are saved as `predictions.pt` in the
+Hydra output folder. From Python: `train_apply(method, dataset, seed=..., step=...)`.
 
 ## Updates
 

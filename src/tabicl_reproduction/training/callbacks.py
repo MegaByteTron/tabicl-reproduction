@@ -7,11 +7,33 @@ from typing import Any
 import lightning as L
 import numpy as np
 import torch
-from lightning.pytorch.callbacks import Callback
+from lightning.pytorch.callbacks import Callback, ModelCheckpoint
 from lightning.pytorch.loggers import WandbLogger
 
 from tabicl_reproduction.training.evaluator import Evaluator
 from tabicl_reproduction.training.module import TabICLModule
+
+
+class StepCheckpoint(ModelCheckpoint):
+    """Keeps every checkpoint it saves (step_<N>.ckpt, N = optimizer steps).
+
+    Its own state key: Lightning refuses two ModelCheckpoints with the same
+    settings, and the periodic last.ckpt one often has the same interval.
+    """
+
+    def __init__(self, dirpath: str | Path, every_n_train_steps: int):
+        super().__init__(
+            dirpath=dirpath,
+            filename="step_{step}",
+            auto_insert_metric_name=False,
+            every_n_train_steps=every_n_train_steps,
+            save_top_k=-1,
+            enable_version_counter=False,  # never write step_10-v1.ckpt
+        )
+
+    @property
+    def state_key(self) -> str:
+        return "StepCheckpoint"
 
 
 class EvaluatorCallback(Callback):

@@ -268,3 +268,60 @@ def test_resolve_precision():
     assert resolve_precision("bf16-true") == "bf16-true"
     with pytest.raises(ValueError, match="fp16"):
         resolve_precision("16-mixed")
+
+
+@pytest.mark.parametrize("accum_steps", [1, 2])
+def test_save_every_names_checkpoints_by_optimizer_step(tmp_path, accum_steps):
+    run(
+        tmp_path,
+        experiment={
+            "max_steps": 20,
+            "accum_steps": accum_steps,
+            "save_every": 10,
+            "eval_every_n_steps": 5,
+            "checkpoint_every_n_steps": 5,
+        },
+    )
+
+    names = sorted(p.name for p in (tmp_path / "checkpoints").iterdir())
+    assert names == ["last.ckpt", "step_10.ckpt", "step_20.ckpt"]
+    for step in (10, 20):
+        saved = torch.load(
+            tmp_path / "checkpoints" / f"step_{step}.ckpt", weights_only=True
+        )
+        assert saved["global_step"] == step
+
+
+def test_no_step_checkpoints_by_default(tmp_path):
+    run(tmp_path)
+    assert not list((tmp_path / "checkpoints").glob("step_*"))
+
+
+def test_checkpoints_store_the_seed(tmp_path):
+    run(tmp_path, experiment={"seed": 7, "save_every": 2})
+    for name in ("last", "step_2"):
+        saved = torch.load(tmp_path / "checkpoints" / f"{name}.ckpt", weights_only=True)
+        assert saved["seed"] == 7
+
+
+def test_resume_with_another_seed_raises(tmp_path):
+    run(tmp_path / "first", experiment={"max_steps": 2, "seed": 1})
+    with pytest.raises(ValueError, match="trained with seed 1, not 2"):
+        run(
+            tmp_path / "second",
+            experiment={"seed": 2, "resume": str(tmp_path / "first")},
+        )
+    # The same seed resumes.
+    trainer = run(
+        tmp_path / "third", experiment={"seed": 1, "resume": str(tmp_path / "first")}
+    )
+    assert trainer.global_step == 4
+
+
+def test_new_run_refuses_a_used_folder(tmp_path):
+    run(tmp_path, experiment={"max_steps": 2})
+    with pytest.raises(FileExistsError, match="already has a run"):
+        run(tmp_path)
+    # Resuming in the same folder is allowed.
+    trainer = run(tmp_path, experiment={"resume": str(tmp_path)})
+    assert trainer.global_step == 4

@@ -9,7 +9,7 @@ from hydra_zen import builds, store
 
 from configs.data import PriorData
 from configs.evaluator import TabPFNValEvaluator
-from configs.experiment import ExperimentConfig
+from configs.experiment import ExperimentConfig, MS2Config
 from configs.logger import WandbConfig
 from configs.model import PaperModel, SmallModel, TinyModel
 from configs.optimizer import AdamW, AdamWScheduleFree, Muon
@@ -28,6 +28,7 @@ def nothing() -> None:
 NoComponent = builds(nothing)
 
 store(ExperimentConfig, group="experiment", name="default")
+store(MS2Config, group="experiment", name="ms2")
 
 model_store = store(group="model")
 model_store(PaperModel, name="paper")
