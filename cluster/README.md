@@ -23,7 +23,27 @@ same line: `sbatch cluster/train.sbatch experiment=ms2 experiment.seed=1 model.u
 - Log: `outputs/slurm/<jobid>.out`
 - Results: `outputs/runs/<date>/<time>/`, holding `metrics.csv`, the
   `checkpoints/` folder and the config in `.hydra/`. Live curves are on W&B.
-- Check on it: `squeue -u $USER`. Stop it: `scancel <jobid>`.
+- Stop it: `scancel <jobid>`.
+
+## Watch your job
+
+`sbatch` prints the job id (`Submitted batch job 5312345`). If you missed it,
+`ls -t outputs/slurm | head -1` shows the newest log.
+
+```bash
+squeue -u $USER                     # waiting (PD) or running (R)? shows the JOBID
+tail -f outputs/slurm/<jobid>.out   # follow the log live (Ctrl-C stops watching, not the job)
+```
+
+In `squeue`, `ST` is the state: `PD` = waiting for a GPU (`REASON` says why),
+`R` = running. Once the job is gone from the list it has finished, crashed or
+been cancelled:
+
+```bash
+seff <jobid>                                         # finished OK? time and memory used
+tail -n 50 outputs/slurm/<jobid>.out                 # the end of the log
+ls $(ls -td outputs/runs/*/* | head -1)/checkpoints  # checkpoints of the newest run
+```
 
 Default machine: `gpu-teaching-2h`, 2 hours, 1 GPU, 8 CPUs. To change it, put
 `sbatch` flags **before** the script name:
