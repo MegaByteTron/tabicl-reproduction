@@ -3,6 +3,8 @@ import pandas as pd
 import pytest
 import torch
 
+from tabicl_reproduction.data.openml_tables import _write_parquet
+
 
 @pytest.fixture
 def cached_dataset(tmp_path):
@@ -22,7 +24,7 @@ def cached_dataset(tmp_path):
     y = pd.Series(rng.choice(["cat", "dog", "fish"], size=n))
     folder = tmp_path / "fake_dataset"
     folder.mkdir()
-    X.to_parquet(folder / "features.parquet")
+    _write_parquet(X, folder / "features.parquet", categorical_columns=["b"])
     y.to_frame(name="target").to_parquet(folder / "target.parquet")
     return tmp_path
 

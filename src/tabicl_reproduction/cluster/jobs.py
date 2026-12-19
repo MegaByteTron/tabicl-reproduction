@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from hydra_zen import builds, store
-from ml_project_template.runs import Job, SlurmParams, SweepJob
+from ml_project_template.runs import Job, SlurmParams
 from ml_project_template.utils import get_output_dir, logger
 from submitit import AutoExecutor
 
@@ -21,7 +21,7 @@ from tabicl_reproduction.data.loader import CLUSTER_DATASETS_DIR
 
 @dataclass
 class ClusterJobMixin(Job):
-    """Fixes for the template's jobs, shared by our training and sweep jobs.
+    """Fixes for the template's Job, used by our training and evaluation jobs.
 
     - Mounts the cluster's shared datasets folder in the job's container:
       apptainer only mounts the home directory by default, and
@@ -125,11 +125,6 @@ class StoppableJob(ClusterJobMixin):
             logger.info(f"\n{job.result()}")
 
 
-@dataclass
-class DatasetSweepJob(ClusterJobMixin, SweepJob):
-    """The template's SweepJob, with the shared datasets folder mounted."""
-
-
 IMAGE = "${oc.env:JOB_IMAGE,oras://ghcr.io/megabytetron/tabicl-reproduction:latest-sif}"
 # Any card with at least 40 GB, so jobs start on whichever node is free.
 BIG_GPU = "80gb|40gb|h100|h200"
@@ -162,19 +157,3 @@ for _name, (_slurm_cfg, _minutes) in PRESETS.items():
         ),
         name=_name,
     )
-
-_sweep_slurm, _sweep_minutes = PRESETS["gpu_2h"]
-job_store(
-    builds(
-        DatasetSweepJob,
-        image=IMAGE,
-        slurm_params=_sweep_slurm,
-        timeout_min=_sweep_minutes,
-        num_workers=2,
-        # Around 1e-3, the value that trained stably (4e-3 diverged).
-        parameters={"optimizer.lr": [5e-4, 1e-3, 2e-3]},
-        metric_name="eval/log_loss",
-        metric_goal="minimize",
-    ),
-    name="sweep",
-)

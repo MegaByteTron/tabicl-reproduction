@@ -30,7 +30,6 @@ Run locally first: see
 | `test` | gpu-teaching-9m | 9 min | any | 4 |
 | `gpu_2h` | gpu-teaching-2h | 2 h | 40/80 GB, H100, H200 | 8 |
 | `gpu_5h` | gpu-teaching-5h | 5 h | 40/80 GB, H100, H200 | 8 |
-| `sweep` | gpu-teaching-2h | 2 h per worker | 40/80 GB, H100, H200 | 8 |
 
 Students may only use the GPU-TEACHING partitions (2D, 2H, 5H, 7D, 9M); never
 submit to the other gpu-* partitions. There is no preset for gpu-teaching-2d
@@ -184,9 +183,7 @@ Do these in order; do not skip ahead.
    only as recent as the last epoch or 2-minute save.
    Then continue the run with `resume=<that run folder>` and check that the log
    says `Resumed from ... at step ...`.
-3. **Short sweep** with `cfg/job=sweep`; check in W&B that both workers report
-   `eval/log_loss`.
-4. **Real runs** on `gpu_2h` / `gpu_5h`, chained with `resume=`.
+3. **Real runs** on `gpu_2h` / `gpu_5h`, chained with `resume=`.
 
 ## Monitoring
 

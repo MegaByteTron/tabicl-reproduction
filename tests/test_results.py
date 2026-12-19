@@ -1,6 +1,7 @@
 import math
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
@@ -112,6 +113,7 @@ def test_round_trip(tmp_path):
     )
     assert ok["time_s"] == 0.5
     assert math.isnan(ok["checkpoint_step"]) and ok["git_commit"] == "1234567"
+    assert math.isnan(ok["seed"])  # baselines have no training seed
 
     assert math.isnan(df.iloc[1]["roc_auc"])  # one class in the test rows
     assert df.iloc[1]["data_version"] == "v1"
@@ -173,6 +175,25 @@ def test_two_models_load_together(tmp_path):
         )
     df = load_results(tmp_path / "*.csv")
     assert sorted(df["model"]) == ["knn", "rf"]
+
+
+def test_seed_is_saved(tmp_path):
+    writer = ResultsWriter(
+        tmp_path / "full.csv", model="full", checkpoint_step=5, seed=43
+    )
+    writer.skip(make_table(), "x", source="tabpfn_val", table_id="31", split_seed=0)
+    assert load_results(tmp_path / "full.csv")["seed"].tolist() == [43]
+
+
+def test_file_from_before_the_seed_column_loads(tmp_path):
+    ResultsWriter(tmp_path / "new.csv", model="new", seed=1).skip(
+        make_table(), "x", source="tabpfn_val", table_id="31", split_seed=0
+    )
+    old = pd.read_csv(tmp_path / "new.csv").drop(columns="seed").assign(model="old")
+    old.to_csv(tmp_path / "old.csv", index=False)  # like the MS1 results files
+    df = load_results(tmp_path / "*.csv").set_index("model")
+    assert math.isnan(df.loc["old", "seed"]) and df.loc["new", "seed"] == 1
+    assert list(df.reset_index().columns) == list(COLUMNS)
 
 
 def test_no_matching_file_raises(tmp_path):

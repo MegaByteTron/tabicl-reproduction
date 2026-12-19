@@ -1,23 +1,28 @@
+import json
 import os
 import stat
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
 import openml
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import torch
 from torch.utils.data import IterableDataset, get_worker_info
 
 from .benchmarks import TARGET_OVERRIDES
 from .preprocessing import (
     Size,
-    encode_categoricals,
     finalize,
     resolve_split,
     split_indices,
 )
 from .table import TableSample
+
+CATEGORICAL_COLUMNS_KEY = b"tabicl_categorical_columns"
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +61,9 @@ class OpenMLDataset(IterableDataset[TableSample]):
 
         dataset_id = self.datasets[name]
 
-        dataset = openml.datasets.get_dataset(dataset_id)
+        dataset = openml.datasets.get_dataset(
+            dataset_id, download_features_meta_data=True
+        )
         default_target = dataset.default_target_attribute or ""
         target = TARGET_OVERRIDES.get(dataset_id, default_target)
         if not target or "," in target:
@@ -64,15 +71,28 @@ class OpenMLDataset(IterableDataset[TableSample]):
                 f"Dataset {dataset_id} ({dataset.name}) has no single target "
                 f"column (OpenML default target: {target!r})"
             )
-        X, y, _, _ = dataset.get_data(target=target, dataset_format="dataframe")
+        X, y, categorical, names = dataset.get_data(
+            target=target, dataset_format="dataframe"
+        )
 
+        if isinstance(y, pd.DataFrame) and y.shape[1] == 1:
+            y = y.iloc[:, 0]
         assert isinstance(X, pd.DataFrame) and isinstance(y, pd.Series)
+        if list(names) != list(X.columns):
+            raise ValueError(
+                f"OpenML feature metadata does not match dataset {dataset_id}"
+            )
+        categorical_names = {
+            column for column, is_cat in zip(names, categorical, strict=True) if is_cat
+        }
+        categorical_names.update(_nominal_columns(dataset))
         # The other label columns would give the answer away, so drop them.
         other_labels = [c for c in default_target.split(",") if c != target]
         X = X.drop(columns=other_labels, errors="ignore")
 
         features_path.parent.mkdir(parents=True, exist_ok=True)
-        _write_parquet(X, features_path)
+        categorical_columns = _categorical_columns(X, categorical_names)
+        _write_parquet(X, features_path, categorical_columns=categorical_columns)
         _write_parquet(y.to_frame(name="target"), target_path)
 
         # The data folder is shared on the cluster, so let everyone read it.
@@ -84,6 +104,32 @@ class OpenMLDataset(IterableDataset[TableSample]):
     def _load_dataset(self, name: str) -> tuple[pd.DataFrame, pd.Series]:
         features_path, target_path = self._ensure_cached(name)
         return pd.read_parquet(features_path), pd.read_parquet(target_path)["target"]
+
+    def _categorical_columns(self, name: str, X: pd.DataFrame) -> list[str]:
+        features_path, _ = self._paths(name)
+        schema = pq.read_schema(features_path)
+        metadata = schema.metadata or {}
+        if CATEGORICAL_COLUMNS_KEY in metadata:
+            columns: list[str] = json.loads(metadata[CATEGORICAL_COLUMNS_KEY])
+            if not set(columns).issubset(X.columns):
+                raise ValueError(f"Cached categorical metadata does not match {name}")
+            return columns
+
+        # A legacy cache may preserve some categories in its schema and
+        # materialize others as plain numbers. Get the full list by name.
+        dataset = openml.datasets.get_dataset(
+            self.datasets[name], download_data=False, download_features_meta_data=True
+        )
+        declared = _nominal_columns(dataset)
+        declared.update(
+            column["field_name"]
+            for column in json.loads(metadata.get(b"pandas", b"{}")).get("columns", [])
+            if column["pandas_type"] == "categorical"
+        )
+        declared.update(
+            field.name for field in schema if pa.types.is_dictionary(field.type)
+        )
+        return _categorical_columns(X, declared)
 
     def download_all(self) -> dict[str, Exception]:
         """Download every dataset that isn't on disk yet.
@@ -104,7 +150,7 @@ class OpenMLDataset(IterableDataset[TableSample]):
 
         # Rows without a label can't be trained on or scored, so drop them.
         labeled = y_series.notna().to_numpy()
-        X = encode_categoricals(X_df[labeled])
+        X = X_df[labeled]
         codes, _ = pd.factorize(y_series[labeled])
         y = torch.tensor(codes, dtype=torch.long)
 
@@ -121,12 +167,18 @@ class OpenMLDataset(IterableDataset[TableSample]):
         # pairs share a seed; split_seed=0 keeps the original splits.
         seed = self.seed + dataset_id + 100_000 * self.split_seed
         train_idx, test_idx = split_indices(y, n_train, n_test, seed=seed)
+        X_train, X_test, categorical_features = _encode_split(
+            X.iloc[train_idx.numpy()],
+            X.iloc[test_idx.numpy()],
+            self._categorical_columns(name, X_df),
+        )
         return finalize(
-            X[train_idx],
+            X_train,
             y[train_idx],
-            X[test_idx],
+            X_test,
             y[test_idx],
             dataset_id=dataset_id,
+            categorical_features=categorical_features,
         )
 
     def __iter__(self) -> Iterator[TableSample]:
@@ -140,11 +192,73 @@ class OpenMLDataset(IterableDataset[TableSample]):
             yield self.load(name)
 
 
-def _write_parquet(df: pd.DataFrame, path: Path) -> None:
+def _nominal_columns(dataset: openml.datasets.OpenMLDataset) -> set[str]:
+    return {
+        feature.name
+        for feature in dataset.features.values()
+        if feature.data_type == "nominal"
+    }
+
+
+def _categorical_columns(X: pd.DataFrame, declared: set[str]) -> list[str]:
+    # Keep support for string features, which the tensor loader already encodes.
+    return [
+        column
+        for column in X.columns
+        if column in declared or not pd.api.types.is_numeric_dtype(X[column])
+    ]
+
+
+def _encode_split(
+    train: pd.DataFrame, test: pd.DataFrame, categorical_columns: list[str]
+) -> tuple[torch.Tensor, torch.Tensor, tuple[tuple[int, int], ...]]:
+    train, test = train.copy(), test.copy()
+    categorical_features = []
+    for index, column in enumerate(train.columns):
+        if column not in categorical_columns:
+            continue
+        levels = pd.Categorical(train[column]).remove_unused_categories().categories
+        codes = list(range(len(levels)))
+        if pd.api.types.is_numeric_dtype(levels) and all(
+            float(value).is_integer() and np.float32(value).item() == value
+            for value in levels.tolist()
+        ):
+            codes = [int(value) for value in levels]
+        # Allocate both sentinels from the training code space. Match test
+        # values to training levels before assigning any code to them.
+        used = set(codes)
+        missing_code = -1
+        while missing_code in used:
+            missing_code -= 1
+        unseen_code = missing_code - 1
+        while unseen_code in used:
+            unseen_code -= 1
+
+        lookup = np.asarray([*codes, unseen_code], dtype=np.float32)
+        for frame in (train, test):
+            values = frame[column]
+            indices = levels.get_indexer(values)
+            frame[column] = np.where(values.isna(), missing_code, lookup[indices])
+        categorical_features.append((index, missing_code))
+
+    def to_tensor(frame: pd.DataFrame) -> torch.Tensor:
+        return torch.tensor(frame.to_numpy(dtype=np.float32, na_value=np.nan))
+
+    return to_tensor(train), to_tensor(test), tuple(categorical_features)
+
+
+def _write_parquet(
+    df: pd.DataFrame, path: Path, *, categorical_columns: list[str] | None = None
+) -> None:
     # Write to a temporary file and rename, so a job that gets killed
     # mid-write never leaves a broken file that later runs would read.
     tmp_path = path.with_suffix(".tmp")
-    df.to_parquet(tmp_path)
+    table = pa.Table.from_pandas(df)
+    if categorical_columns is not None:
+        metadata = dict(table.schema.metadata or {})
+        metadata[CATEGORICAL_COLUMNS_KEY] = json.dumps(categorical_columns).encode()
+        table = table.replace_schema_metadata(metadata)
+    pq.write_table(table, tmp_path)
     tmp_path.replace(path)
 
 

@@ -76,7 +76,7 @@ class Trainer:
         self.autocast_dtype = resolve_precision(precision, self.device)
         self.max_bad_steps = max_bad_steps
 
-        self.step = 0  # optimizer updates so far
+        self.step = 0  # attempted optimizer updates, including skipped updates
         self.epoch = 0  # finished epochs
         self.tables_seen = 0
         self.skipped_steps = 0  # updates dropped because of a non-finite gradient
@@ -104,6 +104,13 @@ class Trainer:
     def inference(self) -> Generator[None]:
         """Model and optimizer in evaluation mode (the weights to evaluate and ship)."""
         was_training = self.model.training
+        # Switching a schedule-free optimizer to eval and back moves the
+        # weights with rounding errors, so keep an exact copy to put back.
+        weights = (
+            [(p, p.detach().clone()) for p in self.model.parameters()]
+            if was_training
+            else []
+        )
         self.model.eval()
         self._set_optimizer_mode(train=False)
         try:
@@ -112,6 +119,9 @@ class Trainer:
             if was_training:
                 self.model.train()
                 self._set_optimizer_mode(train=True)
+                with torch.no_grad():
+                    for parameter, saved in weights:
+                        parameter.copy_(saved)
 
     def _autocast(self) -> contextlib.AbstractContextManager:
         if self.autocast_dtype is None:
@@ -247,7 +257,9 @@ class Trainer:
             total=n_steps, desc=f"epoch {self.epoch + 1}", leave=False, disable=None
         )
         target_step = self.step + n_steps
-        while self.step < target_step and not self.stop_requested:
+        # A resume checkpoint stores the RNG and optimizer state but no
+        # accumulated gradients. Drain the current update before stopping.
+        while self.step < target_step and (not self.stop_requested or self._pending):
             start = time.perf_counter()
             batch = next(tables)
             self._record(data_time=time.perf_counter() - start)

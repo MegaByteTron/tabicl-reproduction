@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import torch
 from torch.utils.data import DataLoader, IterableDataset
 
 from .benchmarks import BENCHMARKS
@@ -132,9 +133,12 @@ def load_data(
 
     # Each item is already one whole table, and tables differ in shape, so
     # turn off automatic batching (the default collate can't stack them).
+    # Even without workers, each new iterator draws a DataLoader seed.
+    # Keep that draw separate from the prior's restored RNG on resume.
     return DataLoader(
         source,
         batch_size=None,
+        generator=torch.Generator() if name == "prior" and num_workers == 0 else None,
         num_workers=num_workers,
         prefetch_factor=prefetch_factor if num_workers > 0 else None,
         persistent_workers=num_workers > 0,
