@@ -19,7 +19,9 @@ class NanoTabICLv2(nn.Module):
         feature_group_size: int = 3,
         n_cls_cols: int = 4,
         n_cls_rows: int = 128,
+        *,  # switches by name only, so a positional call can't swap them
         use_target_aware_embedding: bool = True,
+        use_qassmax: bool = True,
     ):
         # classification: max_classes = out_dim (= 10 typically); regression: max_classes = 0, out_dim = n_quantiles
         super().__init__()
@@ -68,6 +70,16 @@ class NanoTabICLv2(nn.Module):
                 for _ in range(icl_num_blocks)
             ]
         )
+        if not use_qassmax:
+            # Built and then dropped, so both settings use the same random
+            # numbers: one seed gives the same other weights and training data.
+            for block in list(self.modules()):
+                if (
+                    isinstance(block, TransformerBlock)
+                    and block.ssmax_layer is not None
+                ):
+                    del block.ssmax_layer  # unregister: strict loading must fail
+                    block.ssmax_layer = None
 
         self.row_cls_tokens = nn.Parameter(
             0.02 * torch.randn(1, 1, n_cls_cols, embed_dim)
@@ -304,6 +316,10 @@ class QASSMax(
         nn.init.zeros_(self.query_mlp[-1].bias)
 
     def forward(self, q: torch.Tensor, n: int) -> torch.Tensor:
+        """Scale queries: q * base_mlp(log n) * (1 + tanh(query_mlp(q))).
+
+        n is the number of keys each query attends to (the training rows).
+        """
         batch_size, num_heads, seq_len, head_dim = q.shape
         logn = q.new_tensor(math.log(max(1, n))).view(1, 1)
         return (

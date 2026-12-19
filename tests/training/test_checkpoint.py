@@ -4,6 +4,7 @@ import signal
 import pytest
 import torch
 
+from tabicl_reproduction.model import NanoTabICLv2
 from tabicl_reproduction.training import Checkpointer, load_model
 
 from .conftest import tiny_model
@@ -89,6 +90,28 @@ def test_slurm_signal_stops_and_saves(make_trainer, tables, tmp_path):
     assert status == "stopped"
     assert (tmp_path / "last.pt").exists()
     assert (tmp_path / "model.pt").exists()  # the weights so far, for evaluation
+
+
+@pytest.mark.parametrize("use_qassmax", [True, False])
+def test_weights_load_only_into_the_same_qassmax_setting(tmp_path, use_qassmax):
+    def make(use_qassmax):
+        return NanoTabICLv2(
+            10,
+            10,
+            embed_dim=16,
+            col_num_blocks=1,
+            row_num_blocks=1,
+            icl_num_blocks=1,
+            use_qassmax=use_qassmax,
+        )
+
+    saved = make(use_qassmax)
+    torch.save({"model": saved.state_dict(), "step": 5}, tmp_path / "model.pt")
+    same = make(use_qassmax)
+    assert load_model(same, tmp_path, "model") == 5
+    torch.testing.assert_close(same.state_dict(), saved.state_dict())
+    with pytest.raises(RuntimeError, match="ssmax_layer"):
+        load_model(make(not use_qassmax), tmp_path, "model")
 
 
 @pytest.mark.parametrize("use_target_aware_embedding", [True, False])
