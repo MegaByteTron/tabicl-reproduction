@@ -85,6 +85,7 @@ def test_cli_run_writes_metrics_checkpoints_and_config(tmp_path):
     assert (weights["step"], weights["seed"]) == (4, 0)
     info = json.loads((tmp_path / "run.json").read_text())
     assert info["seed"] == 0 and info["status"] == "finished" and info["epoch"] == 2
+    assert info["num_workers"] == 0
 
 
 def test_cli_turns_qassmax_off(tmp_path):

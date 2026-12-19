@@ -85,11 +85,12 @@ How to choose:
 
 ## Starting
 
-Get a shell inside the container (on a CPU node, no GPU needed for editing and
-checks):
+Get a shell inside the container. We may only use the GPU-TEACHING partitions,
+so take a small allocation on the 9-minute one (as `bin/slurm-agent` does);
+that is enough to submit jobs and check on them:
 
 ```bash
-srun --partition=cpu-2h --pty bash
+srun --partition=gpu-teaching-9m --cpus-per-task=2 --mem=4G --time=00:09:00 --pty bash
 apptainer run --writable-tmpfs -B /home/space/datasets oras://ghcr.io/megabytetron/tabicl-reproduction:latest-sif /bin/bash
 cd tabicl-reproduction
 ```
@@ -188,85 +189,117 @@ Do these in order; do not skip ahead.
 ## MS2 runs
 
 The protocol is in issue #26. Type everything in the container shell (see
-[Starting](#starting)) from the repo root. Keep the checkout on one commit until
-every job has finished: a job reads the code when it starts, not when you
-submit it. The status command below shows each run's commit.
+[Starting](#starting)) from the repo root.
+
+Rules for comparable runs:
+
+- **One commit.** Before submitting, `git status` must be clean (`commit` in
+  `run.json` doesn't see uncommitted edits). Keep the checkout on that commit
+  until every job has finished: a job reads the code when it starts, not when
+  you submit it. Don't push a `v*.*.*` tag meanwhile: that rebuilds the
+  `latest` image.
+- **8 CPUs for every run** (the presets do this). The number of prior workers
+  changes which tables a seed gives.
+- **No resume if possible.** A resume restarts the prior workers, so the run
+  sees other tables than the other methods of its seed from then on.
 
 Set these once per shell:
 
 ```bash
 mkdir -p logs
 declare -A SWITCH=([full]="" [no_target_embedding]="model.use_target_aware_embedding=false" [no_qassmax]="model.use_qassmax=false")
+METHODS="full no_target_embedding no_qassmax"
 PROTOCOL="epochs=10 steps_per_epoch=1000 save_every=1000"
 ```
 
-1. **Smoke test** (9 min): every method for 100 steps, weights every 50, then
-   score them on 2 tables:
+`HYDRA_OUTPUT_DIR` and `hydra.run.dir` both point to the run folder: the
+first is where the job writes, the second where the submission writes its
+config.
+
+1. **Smoke test** (9 min jobs). Train every method for 100 steps, weights every 50:
 
    ```bash
-   for m in full no_target_embedding no_qassmax; do
-     HYDRA_OUTPUT_DIR="$PWD/runs_smoke/$m/seed_42" python scripts/train.py ${SWITCH[$m]} \
-       epochs=1 steps_per_epoch=100 save_every=50 cfg.seed=42 cfg/job=test
+   for m in $METHODS; do
+     d="$PWD/runs_smoke/$m/seed_42"
+     HYDRA_OUTPUT_DIR="$d" python scripts/train.py ${SWITCH[$m]} \
+       epochs=1 steps_per_epoch=100 save_every=50 cfg.seed=42 hydra.run.dir="$d" cfg/job=test
    done
+   ```
+
+   When `squeue -u $USER` is empty, check the runs, continue one with a
+   resume (to step 200), and score and run the needle on a small scale:
+
+   ```bash
    python -m tabicl_reproduction.cluster.status runs_smoke
+   d="$PWD/runs_smoke/full/seed_42"
+   HYDRA_OUTPUT_DIR="$d" python scripts/train.py epochs=2 steps_per_epoch=100 save_every=50 \
+     cfg.seed=42 resume="$d" hydra.run.dir="$d" cfg/job=test
    sbatch --partition=gpu-teaching-9m cluster/gpu.sbatch -m tabicl_reproduction.score \
-     "$PWD/runs_smoke/full/seed_42" --weights step_50 step_100 --limit 2 --device cuda --out results_test/smoke
+     "$d" --weights step_50 step_100 --limit 2 --device cuda --out results_test/smoke
+   sbatch --partition=gpu-teaching-9m cluster/gpu.sbatch -m tabicl_reproduction.needle_eval \
+     "$d" --weights step_100 --sizes 512 --device cuda --out results_test/smoke_needle.csv
    ```
 
-   Every run must be `finished` with `2/2` step files, and the last line must
-   say that the runs saw the same prior tables.
-2. **Pilot (#33):** seed 42 with the full protocol, one 5 h job per method:
+   Every run must be `finished` with `2/2` step files (`full` then `4/4`),
+   and the last line must say that the runs saw the same prior tables.
+   Check `logs/*.out` of the two sbatch jobs.
+2. **Pilot (#33):** `SEEDS="42"`. **Final runs (#35):** `SEEDS="43 44 45 46"`.
+   One 5 h job per run:
 
    ```bash
-   for m in full no_target_embedding no_qassmax; do
-     HYDRA_OUTPUT_DIR="$PWD/runs/$m/seed_42" python scripts/train.py ${SWITCH[$m]} \
-       $PROTOCOL cfg.seed=42 cfg/job=gpu_5h
-   done
+   for s in $SEEDS; do for m in $METHODS; do
+     d="$PWD/runs/$m/seed_$s"
+     HYDRA_OUTPUT_DIR="$d" python scripts/train.py ${SWITCH[$m]} \
+       $PROTOCOL cfg.seed=$s hydra.run.dir="$d" cfg/job=gpu_5h
+   done; done
    ```
 
-3. **Final runs (#35):** the same for the other seeds, with
-   `for s in 43 44 45 46; do for m in ...; do ... seed_$s ... cfg.seed=$s ...; done; done`.
-4. **Status:** `squeue -u $USER`, then
+3. **Status:** `squeue -u $USER`, then
 
    ```bash
    python -m tabicl_reproduction.cluster.status runs
+   du -sh runs   # /home has a 500 GB quota
    ```
 
    A finished run has `step` 10000 and `10/10` step files. All runs must
-   have the same `commit`, and every seed must show "the same prior tables".
-   The number of CPUs changes the tables, so keep the preset's 8 CPUs for every
-   run. Write down any run with `skipped_steps` above 0. `hours` and
-   `data_wait_%` (time waiting for prior tables) are the cost numbers for the
-   report and #27.
-5. **A stopped run** (`status` stopped) continues in the same folder, with the
-   same command plus `resume`:
+   have the same `commit` and `workers` 8, and every seed must show "the same
+   prior tables". Write down any run with `skipped_steps` above 0. `hours`
+   and `data_wait_%` (time waiting for prior tables) are the cost numbers for
+   the report and #27; they depend on the `gpu` the run got.
+4. **A stopped run** (`status` stopped) continues in the same folder. Set its
+   method and seed, then run the same command plus `resume`:
 
    ```bash
-   HYDRA_OUTPUT_DIR="$PWD/runs/$m/seed_$s" python scripts/train.py ${SWITCH[$m]} \
-     $PROTOCOL cfg.seed=$s resume="$PWD/runs/$m/seed_$s" cfg/job=gpu_5h
+   m=full s=42
+   d="$PWD/runs/$m/seed_$s"
+   HYDRA_OUTPUT_DIR="$d" python scripts/train.py ${SWITCH[$m]} \
+     $PROTOCOL cfg.seed=$s resume="$d" hydra.run.dir="$d" cfg/job=gpu_5h
    ```
 
    A resume with another seed or other training settings is refused. The
    `model.pt` of a stopped run is not the final model: only score finished runs.
-6. **Score** every checkpoint of a finished run on tabpfn_val. It writes
+5. **Score** every checkpoint of the finished runs on tabpfn_val. It writes
    `results/ms2_tabpfn/<method>_seed<seed>_step<step>.csv`:
 
    ```bash
-   for m in full no_target_embedding no_qassmax; do
-     sbatch cluster/gpu.sbatch -m tabicl_reproduction.score "$PWD/runs/$m/seed_42" \
+   for s in $SEEDS; do for m in $METHODS; do
+     sbatch cluster/gpu.sbatch -m tabicl_reproduction.score "$PWD/runs/$m/seed_$s" \
        --weights step_{1..10}000 --device cuda
-   done
+   done; done
    ```
 
-7. **Needle** for `full` and `no_qassmax` at the final step. These jobs all
+   Parallel jobs overwrite each other's `results/ms2_tabpfn/summary.txt`.
+   When all are done, write it once more:
+   `python -m tabicl_reproduction.baselines --summary --out results/ms2_tabpfn`.
+6. **Needle** for `full` and `no_qassmax` at the final step. These jobs all
    append to `results/needle.csv`, so the same job name with
    `--dependency=singleton` makes them run one after another:
 
    ```bash
-   for m in full no_qassmax; do
+   for s in $SEEDS; do for m in full no_qassmax; do
      sbatch --job-name=needle --dependency=singleton cluster/gpu.sbatch \
-       -m tabicl_reproduction.needle_eval "$PWD/runs/$m/seed_42" --weights step_10000 --device cuda
-   done
+       -m tabicl_reproduction.needle_eval "$PWD/runs/$m/seed_$s" --weights step_10000 --device cuda
+   done; done
    ```
 
 Keep `runs/` until all scoring is done: the step files are only there (W&B
