@@ -19,4 +19,7 @@ PriorData = builds(
     # One prior worker per CPU that SLURM gives the job; 0 = no workers.
     num_workers="${oc.decode:${oc.env:SLURM_CPUS_PER_TASK,0}}",
     prefetch_factor=4,
+    # Same-shape tables per forward pass (TabICLv2 stage 1 uses 4). An update
+    # sees group_size * experiment.accum_steps tables.
+    group_size=4,
 )

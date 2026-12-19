@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 import schedulefree
 import torch
+import yaml
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.loggers import WandbLogger
 
@@ -41,9 +42,13 @@ OPTIMIZERS = {
 SCHEDULERS = {"constant": constant_schedule, "warmup_cosine": warmup_cosine}
 
 
-def tiny_data(num_workers: int = 0, max_features: int = 4):
+def tiny_data(num_workers: int = 0, max_features: int = 4, group_size: int = 1):
     return load_data(
-        "prior", n_samples=64, max_features=max_features, num_workers=num_workers
+        "prior",
+        n_samples=64,
+        max_features=max_features,
+        num_workers=num_workers,
+        group_size=group_size,
     )
 
 
@@ -325,3 +330,45 @@ def test_new_run_refuses_a_used_folder(tmp_path):
     # Resuming in the same folder is allowed.
     trainer = run(tmp_path, experiment={"resume": str(tmp_path)})
     assert trainer.global_step == 4
+
+
+def test_groups_train_save_and_resume(tmp_path):
+    # 4 tables per forward pass, 2 passes per update: 8 tables per update.
+    options = {"max_steps": 2, "save_every": 2}
+    run(tmp_path / "first", data=tiny_data(group_size=4), experiment=options)
+    saved = torch.load(
+        tmp_path / "first" / "checkpoints" / "step_2.ckpt", weights_only=True
+    )
+    assert saved["global_step"] == 2
+    assert saved["tabicl_state"]["tables_seen"] == 16
+
+    resumed = run(
+        tmp_path / "second",
+        data=tiny_data(group_size=4),
+        experiment={"max_steps": 4, "resume": str(tmp_path / "first")},
+    )
+    assert resumed.global_step == 4
+    assert resumed.lightning_module.tables_seen == 32
+    logged = metrics(tmp_path / "second").dropna(subset=["progress/tables_seen"])
+    assert logged["progress/tables_seen"].tolist() == [24, 32]
+
+
+def test_workers_produce_groups(tmp_path):
+    trainer = run(
+        tmp_path,
+        data=tiny_data(num_workers=2, group_size=3),
+        experiment={"max_steps": 2, "accum_steps": 1},
+    )
+    assert trainer.lightning_module.tables_seen == 6
+
+
+def test_tables_per_update_is_logged_in_the_config(tmp_path):
+    run(tmp_path, data=tiny_data(group_size=4), config={"data": {"group_size": 4}})
+    hparams = yaml.safe_load((tmp_path / "hparams.yaml").read_text())
+    assert hparams["tables_per_update"] == 8  # 4 tables x 2 forward passes
+    assert hparams["data"] == {"group_size": 4}
+
+    # Without a config, and with single tables, it is still recorded.
+    run(tmp_path / "plain")
+    hparams = yaml.safe_load((tmp_path / "plain" / "hparams.yaml").read_text())
+    assert hparams["tables_per_update"] == 2

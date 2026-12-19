@@ -18,6 +18,9 @@ class PriorDataset(IterableDataset[TableSample]):
     Each table gets a newly sampled number of features, categorical
     structure and number of classes, and its columns in random order.
 
+    With group_size > 1 each item is a group of same-shape tables (see
+    sample_group), the physical batch of one forward pass.
+
     Split sizes:
     - n_train and n_test both ints: the table has exactly n_train + n_test
       rows (n_samples and max_samples are ignored).
@@ -34,6 +37,11 @@ class PriorDataset(IterableDataset[TableSample]):
     max_features: int = 100
     max_classes: int = 10
     max_cat_size: int = 100
+    group_size: int = 1
+
+    def __post_init__(self) -> None:
+        if self.group_size < 1:
+            raise ValueError(f"group_size must be at least 1, got {self.group_size}")
 
     def _split_sizes(self) -> tuple[int, int]:
         if isinstance(self.n_train, int) and isinstance(self.n_test, int):
@@ -43,9 +51,8 @@ class PriorDataset(IterableDataset[TableSample]):
             n_rows = randlogint(self.n_samples, self.max_samples + 1)
         return resolve_split(n_rows, self.n_train, self.n_test)
 
-    def sample(self) -> TableSample:
-        n_train, n_test = self._split_sizes()
-        n_features = randlogint(self.min_features, self.max_features + 1)
+    def _table(self, n_train: int, n_test: int, n_features: int) -> TableSample:
+        """One table of the given shape; the rest of the structure is drawn here."""
         x_cat_sizes = rand_cat_sizes(n_features, self.max_cat_size)
         n_classes = int(np.random.randint(2, self.max_classes + 1))
 
@@ -61,6 +68,33 @@ class PriorDataset(IterableDataset[TableSample]):
         # Rows are drawn i.i.d., so a plain slice is a random split.
         return finalize(X[:n_train], y[:n_train], X[n_train:], y[n_train:])
 
+    def sample(self) -> TableSample:
+        n_train, n_test = self._split_sizes()
+        n_features = randlogint(self.min_features, self.max_features + 1)
+        return self._table(n_train, n_test, n_features)
+
+    def sample_group(self) -> TableSample:
+        """group_size tables stacked along a new first dimension.
+
+        Rows, train/test split and number of features are drawn once and shared
+        (as in TabICLv2's stage 1), so the tables stack without padding. Each
+        table has its own categorical structure, number of classes, column
+        order and label encoding. Fields: X_train [G, n_train, F], y_train
+        [G, n_train], X_test [G, n_test, F], y_test [G, n_test].
+        dataset_id is None and categorical_features is empty: the prior has
+        no id, and a per-table index tuple does not stack.
+        """
+        n_train, n_test = self._split_sizes()
+        n_features = randlogint(self.min_features, self.max_features + 1)
+        tables = [
+            self._table(n_train, n_test, n_features) for _ in range(self.group_size)
+        ]
+        X_train, y_train, X_test, y_test = (
+            torch.stack(field) for field in zip(*tables, strict=True)
+        )
+        return TableSample(X_train, y_train, X_test, y_test)
+
     def __iter__(self) -> Iterator[TableSample]:
+        draw = self.sample if self.group_size == 1 else self.sample_group
         while True:
-            yield self.sample()
+            yield draw()

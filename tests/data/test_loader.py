@@ -104,3 +104,11 @@ def test_default_data_dir_cluster(monkeypatch, tmp_path):
     monkeypatch.setattr(loader_module, "CLUSTER_DATASETS_DIR", tmp_path / "missing")
     with pytest.raises(FileNotFoundError, match="not visible"):
         default_data_dir()
+
+
+def test_group_size_is_only_for_the_prior():
+    assert first(load_data("prior", max_features=3, n_samples=40)).X_train.ndim == 2
+    grouped = first(load_data("prior", max_features=3, n_samples=40, group_size=3))
+    assert grouped.X_train.shape[0] == 3
+    with pytest.raises(ValueError, match="only for the prior"):
+        load_data("needle", group_size=2)

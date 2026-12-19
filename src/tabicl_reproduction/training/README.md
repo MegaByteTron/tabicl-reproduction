@@ -34,14 +34,14 @@ Pick one option per group with `group=name`; change a value with `group.key=valu
 | `model` | `small`, `paper`, `tiny` | Size of NanoTabICLv2 (`tiny` only for smoke tests) |
 | `optimizer` | `adamw_sf`, `adamw`, `muon` | Schedule-free AdamW, AdamW, Muon + AdamW |
 | `scheduler` | `constant`, `warmup_cosine` | Learning-rate schedule |
-| `data` | `prior` | Synthetic tables from the prior (workers = `SLURM_CPUS_PER_TASK`, else 0) |
+| `data` | `prior` | Synthetic tables from the prior (workers = `SLURM_CPUS_PER_TASK`, else 0); `data.group_size` (4) tables per forward pass |
 | `evaluator` | `none`, `tabpfn_val` | Benchmark evaluation every `eval_every_n_steps` |
 | `trainer` | `default` | Lightning `Trainer` (accelerator, devices, precision `auto` = bf16 if the GPU can) |
 | `logger` | `wandb`, `none` | W&B on top of the CSV log; only active with `WANDB_MODE=online` (or `offline`) |
 | `experiment` | `default` | The run settings below |
 
 `experiment` fields (default): `name` (run), `seed` (0), `max_steps` (1000, the
-total number of optimizer steps), `accum_steps` (8), `clip_norm` (1.0),
+total number of optimizer steps), `accum_steps` (2, forward passes per step), `clip_norm` (1.0),
 `max_bad_steps` (10), `eval_every_n_steps` (100), `log_every_n_steps` (10),
 `checkpoint_every_n_steps` (100), `resume` (none), `run_dir` (Hydra's output folder).
 
@@ -65,10 +65,10 @@ full config of every run.
 
 | Metric | Meaning |
 |---|---|
-| `train/loss`, `train/accuracy` | Mean over the tables since the last log line (every `log_every_n_steps`) |
+| `train/loss`, `train/accuracy` | Mean over the forward passes (groups) since the last log line (every `log_every_n_steps`) |
 | `train/lr` | Learning rate; with `adamw_sf` it rises linearly during its 200 warmup steps |
 | `train/grad_norm` | Gradient norm before clipping |
-| `train/skipped_steps`, `train/nonfinite_losses` | Updates skipped (NaN/inf gradient) and tables with a NaN/inf loss; should stay 0 |
+| `train/skipped_steps`, `train/nonfinite_losses` | Updates skipped (NaN/inf gradient) and forward passes with a NaN/inf loss; should stay 0 |
 | `prior/n_rows`, `prior/n_features`, `prior/n_classes` | Average size of the generated tables |
 | `time/data`, `time/compute` | Seconds spent waiting for tables vs. training on them; if `data` is larger, the CPUs are the bottleneck (more `--cpus-per-task`) |
 | `speed/tables_per_sec`, `time/train_total`, `progress/tables_seen` | Throughput, total training time, tables seen |
@@ -119,8 +119,22 @@ Lightning refactor, through `run_info()` in `training/evaluate.py`.
 
 ## Behavior notes
 
-- `accum_steps` is the number of tables per optimizer step; each table is its own
-  forward pass. One Lightning "epoch" is one `eval_every_n_steps` interval.
+- `data.group_size` is the number of same-shape tables in one forward pass (as in
+  the official TabICLv2 stage 1): rows, train/test split and number of features are
+  drawn once per group, while the categorical structure, number of classes and
+  column order are per table. `group_size=1` gives single tables.
+- `accum_steps` is the number of forward passes (groups) per optimizer step, i.e.
+  Lightning's `accumulate_grad_batches`. An update sees
+  `tables per update = group_size * accum_steps` tables (default 4 * 2 = 8); `train()`
+  records it as `tables_per_update` in the logged config. One Lightning "epoch" is
+  one `eval_every_n_steps` interval.
+- The loss of a group is the mean over all its labelled test rows. This equals the
+  average of the per-table losses when every table has the same number of labelled
+  rows; otherwise tables with more labelled rows weigh more. A group without a
+  labelled test row is skipped, and `progress/tables_seen` counts tables.
+- To pick `group_size` and `accum_steps` for a fixed number of tables per update, run
+  each pair for a few hundred steps and compare them:
+  `python -m scripts.compare_runs <run dir> ...` (see `cluster/README.md`).
 - A step with a non-finite gradient (or only non-finite losses) is skipped, but it
   still counts as a step; `max_bad_steps` skips in a row abort the run.
 - With schedule-free optimizers the evaluated weights are the averaged ones; they

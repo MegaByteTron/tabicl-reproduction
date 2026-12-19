@@ -9,6 +9,7 @@ import schedulefree
 import torch
 from lightning.pytorch.loggers import CSVLogger
 
+from tabicl_reproduction.data import TableSample
 from tabicl_reproduction.training.module import TabICLModule
 from tabicl_reproduction.training.optim import constant_schedule, muon_adamw
 
@@ -274,3 +275,101 @@ def test_inference_restores_schedule_free_weights_exactly(table_loader):
             pass
     for a, b in zip(before, module.model.parameters(), strict=True):
         assert torch.equal(a, b)
+
+
+def grads_of_one_update(module, loader, accum_steps) -> list[torch.Tensor]:
+    grads = []
+
+    class Capture(type(module)):
+        def optimizer_step(self, *args, **kwargs):
+            super().optimizer_step(*args, **kwargs)
+            grads.extend(p.grad.clone() for p in self.model.parameters())
+
+    module.__class__ = Capture
+    fit(module, loader, accum_steps=accum_steps, max_steps=1)
+    return grads
+
+
+def test_group_gradient_equals_accumulating_its_tables(make_group):
+    # Token-mean over the group equals the mean of per-table means only if
+    # every table has the same number of labelled test rows, so make_group has
+    # no -1 labels. fp32, so the two paths agree to rounding.
+    group = make_group()
+    tables = [TableSample(*(t[i] for t in group)) for i in range(4)]
+
+    grouped = make_module(clip_norm=None)
+    single = make_module(clip_norm=None)
+    single.model.load_state_dict(grouped.model.state_dict())
+
+    grouped_loader = torch.utils.data.DataLoader(ListDataset([group]), batch_size=None)
+    single_loader = torch.utils.data.DataLoader(ListDataset(tables), batch_size=None)
+    expected = grads_of_one_update(single, single_loader, accum_steps=4)
+    got = grads_of_one_update(grouped, grouped_loader, accum_steps=1)
+
+    for a, b in zip(got, expected, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-6)
+    assert grouped.tables_seen == single.tables_seen == 4
+
+
+def test_tables_seen_counts_tables_not_batches(make_group):
+    loader = torch.utils.data.DataLoader(
+        ListDataset([make_group(), make_group()]), batch_size=None
+    )
+    module = make_module()
+    trainer = fit(module, loader, accum_steps=2)
+    assert module.tables_seen == 8 and trainer.global_step == 1
+
+
+def test_group_prior_stats_are_per_table(make_group, tmp_path):
+    group = make_group((2, 3, 4, 3), n_train=10, n_test=6, n_features=5)
+    loader = torch.utils.data.DataLoader(ListDataset([group]), batch_size=None)
+    logger = CSVLogger(tmp_path)
+    fit(make_module(log_every_n_steps=1), loader, logger=logger, log_every_n_steps=1)
+
+    logged = pd.read_csv(logger.log_dir + "/metrics.csv").dropna(subset=["train/loss"])
+    assert logged["prior/n_classes"].iloc[0] == 3  # (2 + 3 + 4 + 3) / 4
+    assert logged["prior/n_rows"].iloc[0] == 16
+    assert logged["prior/n_features"].iloc[0] == 5
+    assert logged["progress/tables_seen"].iloc[0] == 4
+
+
+def test_group_without_labelled_test_rows_is_skipped(make_group):
+    group = make_group()
+    group.y_test[:] = -1
+    module = make_module()
+    before = param_copy(module)
+    loader = torch.utils.data.DataLoader(ListDataset([group]), batch_size=None)
+
+    trainer = fit(module, loader)
+    assert module.tables_seen == 4 and module.skipped_steps == 0
+    assert trainer.global_step == 1 and same(before, module.model.parameters())
+
+
+def test_nonfinite_group_is_skipped_and_counted(make_group, tmp_path):
+    module = make_module(log_every_n_steps=1)
+    with torch.no_grad():
+        next(module.model.parameters()).fill_(math.nan)  # every loss is NaN now
+    loader = torch.utils.data.DataLoader(ListDataset([make_group()]), batch_size=None)
+    logger = CSVLogger(tmp_path)
+    fit(module, loader, logger=logger, log_every_n_steps=1)
+
+    assert module.skipped_steps == 1 and module.tables_seen == 4
+    logged = pd.read_csv(logger.log_dir + "/metrics.csv")
+    assert logged["train/nonfinite_losses"].dropna().iloc[0] == 1  # one group
+
+
+def test_accuracy_counts_labelled_rows_of_the_group(make_group, tmp_path):
+    group = make_group()
+    group.y_test[0, :4] = -1  # unseen classes never count as correct
+    loader = torch.utils.data.DataLoader(ListDataset([group]), batch_size=None)
+    logger = CSVLogger(tmp_path)
+    module = make_module(log_every_n_steps=1)
+    model = module.model.eval()
+    logits = model(torch.cat([group.X_train, group.X_test], dim=1), group.y_train)
+    valid = group.y_test >= 0
+    expected = (logits.argmax(-1)[valid] == group.y_test[valid]).float().mean()
+    module.model.train()
+    # The first logged step used these same weights: the update comes after.
+    fit(module, loader, logger=logger, log_every_n_steps=1)
+    logged = pd.read_csv(logger.log_dir + "/metrics.csv").dropna(subset=["train/loss"])
+    assert logged["train/accuracy"].iloc[0] == pytest.approx(expected.item())

@@ -71,3 +71,31 @@ def table_loader(make_sample):
         return DataLoader(TableStream(make_sample, n_tables), batch_size=None)
 
     return make
+
+
+@pytest.fixture
+def make_group():
+    """Group of same-shape random tables; table i has n_classes[i] classes.
+
+    Every test row is labelled (no -1), so all tables have the same number of
+    labelled rows.
+    """
+
+    def make(
+        n_classes: tuple[int, ...] = (2, 3, 4, 3), n_train=24, n_test=8, n_features=3
+    ) -> TableSample:
+        def table(k: int) -> TableSample:
+            return TableSample(
+                torch.randn(n_train, n_features),
+                torch.arange(n_train) % k,
+                torch.randn(n_test, n_features),
+                torch.arange(n_test) % k,
+            )
+
+        tables = [table(k) for k in n_classes]
+        X_train, y_train, X_test, y_test = (
+            torch.stack(f) for f in zip(*tables, strict=True)
+        )
+        return TableSample(X_train, y_train, X_test, y_test)
+
+    return make

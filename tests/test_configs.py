@@ -95,7 +95,7 @@ def test_experiment_defaults():
     cfg = make_cfg("train", "experiment.run_dir=somewhere")
     experiment = instantiate(cfg.experiment)
     assert isinstance(experiment, Experiment)
-    assert experiment.max_steps == 1000 and experiment.accum_steps == 8
+    assert experiment.max_steps == 1000 and experiment.accum_steps == 2
     assert experiment.run_dir == "somewhere"
     # Unresolved: Hydra's output folder is only known once a job runs.
     assert "run_dir: ${hydra:runtime.output_dir}" in OmegaConf.to_yaml(
@@ -103,6 +103,23 @@ def test_experiment_defaults():
     )
     assert cfg.model.max_classes == cfg.data.max_classes == 10
     assert cfg.logger.mode == "disabled"  # no W&B traffic unless asked for
+
+
+def test_group_size_default_and_benchmark_splits():
+    cfg = make_cfg("train")
+    assert cfg.data.group_size == 4
+    # 4 x 2 keeps 8 tables per update; each benchmark pair is 8 as well.
+    assert cfg.data.group_size * cfg.experiment.accum_steps == 8
+    for group_size, accum_steps in [(1, 8), (2, 4), (4, 2), (8, 1)]:
+        cfg = make_cfg(
+            "train",
+            f"data.group_size={group_size}",
+            f"experiment.accum_steps={accum_steps}",
+        )
+        assert cfg.data.group_size * cfg.experiment.accum_steps == 8
+    # ms2 inherits both until the benchmark decides.
+    ms2 = make_cfg("train", "experiment=ms2")
+    assert (ms2.data.group_size, ms2.experiment.accum_steps) == (4, 2)
 
 
 def test_trainer_partial_exposes_precision():

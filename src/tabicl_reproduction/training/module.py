@@ -17,10 +17,13 @@ from tabicl_reproduction.data import TableSample
 class TabICLModule(L.LightningModule):
     """Trains a TabICL model on a stream of tables.
 
-    Tables differ in their number of features, so they cannot be stacked into
-    one batch: one Lightning batch is one table (use a DataLoader with
-    batch_size=None). Trainer(accumulate_grad_batches=accum_steps) averages the
-    gradients of accum_steps tables into one optimizer update ("step").
+    Tables differ in their number of features, so only tables of the same
+    shape can be stacked: one Lightning batch is one table or one group of
+    same-shape tables (use a DataLoader with batch_size=None, and
+    PriorDataset.group_size for groups). One group is one forward pass.
+    Trainer(accumulate_grad_batches=accum_steps) averages the gradients of
+    accum_steps batches into one optimizer update ("step"), so an update sees
+    group_size * accum_steps tables.
 
     Lightning's automatic optimization does the loop. We only override
     optimizer_step, to skip updates whose gradient is not finite.
@@ -56,7 +59,7 @@ class TabICLModule(L.LightningModule):
         self.skipped_steps = 0  # updates dropped because of a non-finite gradient
         self.train_time = 0.0  # seconds spent training, summed over resumed jobs
 
-        self._nonfinite_in_step = 0  # tables of the current update with a NaN/inf loss
+        self._nonfinite_in_step = 0  # batches of the current update with a NaN/inf loss
         self._bad_in_a_row = 0
         self._stepped = False  # an optimizer_step happened in the current batch
         self._window: defaultdict[str, float] = defaultdict(float)
@@ -129,31 +132,41 @@ class TabICLModule(L.LightningModule):
         return TableSample(*(t.to(device) for t in batch), dataset_id=batch.dataset_id)
 
     def training_step(self, batch: TableSample, batch_idx: int) -> torch.Tensor | None:
-        # The model takes a batch of tables; ours is a batch of one.
-        X_train, y_train, X_test, y_test = (t.unsqueeze(0) for t in batch)
+        # A batch is one table [n, F] or a group of same-shape tables
+        # [G, n, F]; a table is a group of one.
+        X_train, y_train, X_test, y_test = batch
+        if X_train.ndim == 2:
+            X_train, y_train, X_test, y_test = (
+                t.unsqueeze(0) for t in (X_train, y_train, X_test, y_test)
+            )
         X_train_test = torch.cat([X_train, X_test], dim=1)
-        target = y_test[0]
+        n_tables = X_train.shape[0]
 
-        self.tables_seen += 1
+        self.tables_seen += n_tables
         self._record(
-            tables=1,
-            n_features=X_train_test.shape[-1],
-            n_rows=X_train_test.shape[-2],
-            n_classes=int(y_train.max()) + 1,
+            tables=n_tables,
+            n_features=n_tables * X_train_test.shape[-1],
+            n_rows=n_tables * X_train_test.shape[-2],
+            n_classes=int((y_train.amax(dim=1) + 1).sum()),
         )
 
-        valid = target >= 0
+        valid = y_test >= 0
         if not valid.any():
             return None  # nothing to learn from; Lightning skips the backward pass
 
-        logits = self.model(X_train_test, y_train)[0]
-        loss = self.criterion(logits.float(), target)
+        logits = self.model(X_train_test, y_train)  # [G, n_test, n_classes]
+        # One mean over all labelled test rows of the group (as in TabICLv2).
+        # It equals the mean of the per-table losses only when every table has
+        # the same number of labelled rows.
+        loss = self.criterion(
+            logits.reshape(-1, logits.shape[-1]).float(), y_test.reshape(-1)
+        )
         if not torch.isfinite(loss):
             self._nonfinite_in_step += 1
             self._record(nonfinite_losses=1)
             return None
 
-        accuracy = (logits.argmax(dim=-1)[valid] == target[valid]).float().mean()
+        accuracy = (logits.argmax(dim=-1)[valid] == y_test[valid]).float().mean()
         self._record(loss=loss.item(), accuracy=accuracy.item(), losses=1)
         self._epoch["loss"] += loss.item()
         self._epoch["accuracy"] += accuracy.item()
@@ -162,7 +175,7 @@ class TabICLModule(L.LightningModule):
 
     def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure=None):
         # Lightning's own path (optimizer.step(closure)) would clip before we
-        # can look at the norm, so we run the closure (the last table's
+        # can look at the norm, so we run the closure (the last batch's
         # training_step and backward) ourselves and clip here: clip_grad_norm_
         # returns the pre-clip norm that we need for the finiteness check and
         # the log. This is why the Trainer gets no gradient_clip_val.
@@ -171,9 +184,9 @@ class TabICLModule(L.LightningModule):
         max_norm = self.clip_norm if self.clip_norm is not None else math.inf
         grad_norm = nn.utils.clip_grad_norm_(self.model.parameters(), max_norm)
 
-        # Bad step: the gradient blew up, or every table had a NaN/inf loss
+        # Bad step: the gradient blew up, or every batch had a NaN/inf loss
         # (then there is no gradient at all, e.g. because the weights broke).
-        # A step whose tables merely had no labels is not bad: it updates
+        # A step whose batches merely had no labels is not bad: it updates
         # with zero gradients, as before. Skipped steps still count as steps
         # for Lightning (global_step, scheduler), as before.
         all_losses_bad = self._nonfinite_in_step == self.accum_steps

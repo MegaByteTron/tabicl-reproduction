@@ -31,13 +31,14 @@ class Experiment:
     """Everything about a run that is not the model, optimizer, data or trainer.
 
     One "epoch" of Lightning is one evaluation interval of eval_every_n_steps
-    optimizer steps, each of accum_steps tables.
+    optimizer steps, each of accum_steps forward passes (batches); with
+    PriorDataset.group_size = G, a pass is G tables.
     """
 
     name: str = "run"
     seed: int = 0
     max_steps: int = 1000
-    accum_steps: int = 8
+    accum_steps: int = 2
     clip_norm: float | None = 1.0
     max_bad_steps: int = 10
     eval_every_n_steps: int = 100
@@ -115,6 +116,9 @@ def train(
     torch.set_float32_matmul_precision("high")
 
     accum = experiment.accum_steps
+    # train() does not know the data config; the prior's loader carries it.
+    group_size = getattr(data.dataset, "group_size", 1)
+    tables_per_update = group_size * accum
 
     module = TabICLModule(
         model,
@@ -161,9 +165,10 @@ def train(
     if logger is not None:
         loggers.append(logger(save_dir=str(run_dir), name=experiment.name))
 
-    if config is not None:
-        for run_logger in loggers:
-            run_logger.log_hyperparams(config)
+    # Runs with different group_size / accum_steps splits are comparable by this.
+    hparams = {**(config or {}), "tables_per_update": tables_per_update}
+    for run_logger in loggers:
+        run_logger.log_hyperparams(hparams)
 
     # SLURM's SIGTERM handling is ours (OnExceptionCheckpoint); auto-requeue
     # would call scontrol, which is not available inside the container.

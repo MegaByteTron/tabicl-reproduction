@@ -135,6 +135,24 @@ print(d.data_dir, 'failures:', d.download_all())
 `python -m scripts.evaluate model=small checkpoint=outputs/runs/<date>/<time>`
 (same model as in training).
 
+**Benchmark the batching** (`data.group_size` tables per forward pass times
+`experiment.accum_steps` passes per update; every pair below is 8 tables per
+update). Type the loop by hand, then compare the four runs from the container
+shell, with their run folders (set `experiment.name` to tell them apart in W&B):
+
+```bash
+for G_A in "1 8" "2 4" "4 2" "8 1"; do set -- $G_A
+  sbatch --partition=gpu-teaching-9m --time=00:09:00 cluster/train.sbatch model=small \
+    data.group_size=$1 experiment.accum_steps=$2 experiment.max_steps=300 experiment.name=bench_g$1_a$2
+done
+# in the container shell, after the jobs finished:
+python -m scripts.compare_runs outputs/runs/<date>/<time> ...
+```
+
+It prints, per run, the median `speed/tables_per_sec`, the peak GPU memory and the
+median `time/data` and `time/compute` (the first window is skipped). Pick the pair
+with the highest `tables_per_sec` that fits in memory.
+
 **Another image version:**
 `IMAGE=oras://ghcr.io/megabytetron/tabicl-reproduction:<tag>-sif sbatch cluster/train.sbatch ...`
 

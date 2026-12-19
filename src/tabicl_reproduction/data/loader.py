@@ -74,6 +74,7 @@ def load_data(
     n_test: Size = None,
     num_workers: int = 0,
     prefetch_factor: int = 4,
+    group_size: int = 1,
     **kwargs: Any,
 ) -> DataLoader[TableSample]:
     """Lazily yield whole tables as (X_train, y_train, X_test, y_test).
@@ -95,7 +96,10 @@ def load_data(
         num_workers: processes producing tables in parallel (0 = in this
             process). The prior is CPU-bound, so this keeps a GPU busy.
             PyTorch gives every worker its own random, numpy and torch seed.
-        prefetch_factor: tables each worker prepares ahead.
+        prefetch_factor: tables (or groups) each worker prepares ahead.
+        group_size: "prior" only. 1 yields single tables; more yields groups
+            of that many same-shape tables stacked along a first dimension
+            (see PriorDataset.sample_group). Other datasets stay per table.
         **kwargs: passed to PriorDataset, OpenMLDataset or NeedleDataset
             (e.g. n_samples, max_features, data_dir, seed, split_seed,
             download, n_negative). data_dir defaults to default_data_dir()
@@ -103,8 +107,12 @@ def load_data(
             tables.
     """
     name = dataset.replace(" ", "_")
+    if group_size != 1 and name != "prior":
+        raise ValueError(f"group_size is only for the prior, not {dataset!r}")
     if name == "prior":
-        source = PriorDataset(n_train=n_train, n_test=n_test, **kwargs)
+        source = PriorDataset(
+            n_train=n_train, n_test=n_test, group_size=group_size, **kwargs
+        )
     elif name == "prior_val":
         if n_train is not None or n_test is not None:
             raise ValueError("prior_val tables are saved with fixed splits")
@@ -131,8 +139,8 @@ def load_data(
     if transformation is not None:
         source = TransformedDataset(source, transformation)
 
-    # Each item is already one whole table, and tables differ in shape, so
-    # turn off automatic batching (the default collate can't stack them).
+    # Each item is already one whole table (or group), and tables differ in
+    # shape, so turn off automatic batching (the default collate can't stack them).
     # Even without workers, each new iterator draws a DataLoader seed.
     # Keep that draw separate from the prior's restored RNG on resume.
     return DataLoader(
