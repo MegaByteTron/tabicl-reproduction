@@ -14,11 +14,11 @@ from .trainer import Trainer
 STOP_SIGNALS = (signal.SIGUSR2, signal.SIGTERM, signal.SIGINT)
 
 
-def load_model(model: nn.Module, path: str | Path, weights: str = "best") -> int:
+def load_model(model: nn.Module, path: str | Path, weights: str = "model") -> int:
     """Load trained weights into model and return the step they were saved at.
 
-    path is a weights file (best.pt, model.pt) or a run directory, in which
-    case <weights>.pt is used. Needs no Trainer, so it also works for inference.
+    path is a weights file (model.pt, step_1000.pt, ...) or a run directory,
+    in which case <weights>.pt is used. Needs no Trainer, so it also works for inference.
     """
     path = Path(path)
     if path.is_dir():
@@ -43,6 +43,10 @@ class Checkpointer:
     - last.pt: full trainer state (resume from it with resume=<run dir>)
     - best.pt: model weights with the best value of the monitored metric
     - model.pt: model weights at the end of training
+    - step_<N>.pt: model weights at step N, every save_every steps (0 = never)
+
+    Every file stores the training seed. last.pt also stores the settings a
+    resumed run must keep, and load() refuses another seed or other settings.
     """
 
     def __init__(
@@ -51,6 +55,9 @@ class Checkpointer:
         every_min: float = 20.0,
         monitor: str = "eval/log_loss",
         mode: str = "min",
+        save_every: int = 0,
+        seed: int | None = None,
+        settings: dict[str, Any] | None = None,
     ):
         if mode not in ("min", "max"):
             raise ValueError(f"mode must be 'min' or 'max', got {mode!r}")
@@ -59,6 +66,9 @@ class Checkpointer:
         self.every_s = every_min * 60
         self.monitor = monitor
         self.mode = mode
+        self.save_every = save_every
+        self.seed = seed
+        self.settings = settings
         self.best: float | None = None
         self._last_save = time.monotonic()
 
@@ -67,13 +77,19 @@ class Checkpointer:
         return self.directory / "last.pt"
 
     def save(self, trainer: Trainer) -> None:
-        _atomic_save(
-            {"trainer": trainer.state_dict(), "best": self.best}, self.last_path
-        )
+        state = {
+            "trainer": trainer.state_dict(),
+            "best": self.best,
+            "seed": self.seed,
+            "settings": self.settings,
+        }
+        _atomic_save(state, self.last_path)
         self._last_save = time.monotonic()
 
     def maybe_save(self, trainer: Trainer) -> bool:
-        """Save last.pt if every_min minutes passed since the last save."""
+        """Save step_<N>.pt on its schedule, and last.pt every every_min minutes."""
+        if self.save_every and trainer.step % self.save_every == 0:
+            self._save_weights(trainer, f"step_{trainer.step}.pt")
         if time.monotonic() - self._last_save < self.every_s:
             return False
         self.save(trainer)
@@ -88,7 +104,11 @@ class Checkpointer:
         # Schedule-free optimizers keep the weights to evaluate apart from the
         # training weights; inference() swaps them in.
         with trainer.inference():
-            state = {"model": trainer.model.state_dict(), "step": trainer.step}
+            state = {
+                "model": trainer.model.state_dict(),
+                "step": trainer.step,
+                "seed": self.seed,
+            }
             _atomic_save(state | extra, self.directory / name)
 
     def update_best(self, trainer: Trainer, metrics: dict[str, float]) -> bool:
@@ -111,6 +131,20 @@ class Checkpointer:
         # Load to CPU: the RNG states must be CPU tensors; load_state_dict
         # copies the weights onto the trainer's device.
         state = torch.load(path, map_location="cpu", weights_only=True)
+        # Checkpoints from before the seed was saved have no "seed".
+        saved_seed = state.get("seed")
+        if saved_seed is not None and saved_seed != self.seed:
+            raise ValueError(
+                f"{path} was trained with seed {saved_seed}, not {self.seed}"
+            )
+        saved = state.get("settings")
+        if saved is not None and self.settings is not None and saved != self.settings:
+            changed = sorted(
+                key
+                for key in saved.keys() | self.settings.keys()
+                if saved.get(key) != self.settings.get(key)
+            )
+            raise ValueError(f"{path} was trained with other {', '.join(changed)}")
         trainer.load_state_dict(state["trainer"])
         self.best = state["best"]
 

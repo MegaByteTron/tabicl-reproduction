@@ -16,18 +16,13 @@ from hydra_zen import instantiate, store
 from omegaconf import OmegaConf
 from submitit import AutoExecutor
 
-from tabicl_reproduction.cluster.jobs import (
-    DatasetSweepJob,
-    StoppableCommand,
-    StoppableJob,
-)
+from tabicl_reproduction.cluster.jobs import StoppableCommand, StoppableJob
 
 # preset -> (partition, limit in minutes)
 LIMITS = {
     "test": ("gpu-teaching-9m", 9),
     "gpu_2h": ("gpu-teaching-2h", 120),
     "gpu_5h": ("gpu-teaching-5h", 300),
-    "sweep": ("gpu-teaching-2h", 120),
 }
 
 
@@ -73,17 +68,9 @@ def test_image_and_cpus(name):
     assert cfg.slurm_params.cpus_per_task == (4 if LIMITS[name][1] < 60 else 8)
 
 
-@pytest.mark.parametrize("name", ["gpu_2h", "gpu_5h", "sweep"])
+@pytest.mark.parametrize("name", ["gpu_2h", "gpu_5h"])
 def test_long_jobs_use_big_gpus(name):
     assert load(name).slurm_params.constraint == "80gb|40gb|h100|h200"
-
-
-def test_sweep_settings():
-    cfg = load("sweep")
-    assert cfg.num_workers == 2
-    assert cfg.metric_name == "eval/log_loss"
-    assert cfg.metric_goal == "minimize"
-    assert cfg.parameters == {"optimizer.lr": [5e-4, 1e-3, 2e-3]}
 
 
 @pytest.mark.parametrize("name", ["test", "gpu_2h", "gpu_5h"])
@@ -91,14 +78,15 @@ def test_training_presets_use_the_stoppable_job(name):
     assert load(name)._target_.endswith(".StoppableJob")
 
 
-def test_sweep_preset_mounts_the_datasets():
-    assert load("sweep")._target_.endswith(".DatasetSweepJob")
+def test_no_sweep_preset():
+    # The sweep tuned on tabpfn_val, which is only for reporting.
+    with pytest.raises(KeyError):
+        load("sweep")
 
 
-@pytest.mark.parametrize("job_class", [StoppableJob, DatasetSweepJob])
-def test_job_overrides_are_not_passed_to_the_job(job_class):
+def test_job_overrides_are_not_passed_to_the_job():
     # The job's own run has no cfg.job, so Hydra rejects any cfg.job override.
-    job = object.__new__(job_class)
+    job = object.__new__(StoppableJob)
     args = [
         "scripts/train.py",
         "cfg/job=test",
@@ -116,11 +104,10 @@ def test_job_overrides_are_not_passed_to_the_job(job_class):
     ]
 
 
-@pytest.mark.parametrize("job_class", [StoppableJob, DatasetSweepJob])
-def test_job_container_mounts_the_shared_datasets(job_class, monkeypatch):
+def test_job_container_mounts_the_shared_datasets(monkeypatch):
     monkeypatch.delenv("JOB_REPO", raising=False)
     # Creating a Job submits it, so build one without running __post_init__.
-    job = object.__new__(job_class)
+    job = object.__new__(StoppableJob)
     job.image = "image.sif"
     command = job.python_command
     assert command.startswith("apptainer run -B /home/space/datasets ")

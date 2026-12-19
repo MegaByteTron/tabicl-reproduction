@@ -46,3 +46,11 @@ def test_main_writes_eval_json(run_dir, make_sample, tmp_path):
     assert saved["step"] == 2
     assert saved["summary"]["n_datasets"] == 2 == len(result["datasets"])
     assert (out / "metrics.jsonl").exists()
+
+
+def test_main_uses_the_final_weights_by_default(run_dir, make_sample, tmp_path):
+    (run_dir / "best.pt").unlink(missing_ok=True)  # only model.pt is needed
+    evaluator = partial(Evaluator, tables=[make_sample()])
+    out = tmp_path / "eval"
+    main(Run(), tiny_model(), evaluator, str(run_dir), device="cpu", out_dir=str(out))
+    assert json.loads((out / "eval.json").read_text())["step"] == 2

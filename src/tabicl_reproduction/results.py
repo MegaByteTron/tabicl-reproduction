@@ -12,7 +12,7 @@ Rows labeled -1 are left out. log_loss clips at 1e-15 (at most 34.5 per row).
 
 Columns (one row per model, table and split; empty cells load as NaN):
 model, source, table_id (see make_table_id), split_seed, data_version (prior only),
-checkpoint_step (our model only), n_train, n_test, n_features, n_classes,
+checkpoint_step and seed (our model only), n_train, n_test, n_features, n_classes,
 accuracy, balanced_accuracy, log_loss, roc_auc, ece, time_s,
 status (ok or skipped), error (why skipped), git_commit.
 """
@@ -40,6 +40,7 @@ COLUMNS = (
     "split_seed",
     "data_version",
     "checkpoint_step",
+    "seed",
     "n_train",
     "n_test",
     "n_features",
@@ -131,11 +132,16 @@ class ResultsWriter:
     """Appends one result row per (model, table, split) to a CSV file."""
 
     def __init__(
-        self, path: str | Path, model: str, checkpoint_step: int | None = None
+        self,
+        path: str | Path,
+        model: str,
+        checkpoint_step: int | None = None,
+        seed: int | None = None,
     ):
         self.path = Path(path)
         self.model = model
         self.checkpoint_step = checkpoint_step
+        self.seed = seed
         self.git_commit = _git_commit()
 
         if self.path.exists() and self.path.stat().st_size > 0:
@@ -207,6 +213,7 @@ class ResultsWriter:
             "split_seed": split_seed,
             "data_version": data_version,
             "checkpoint_step": self.checkpoint_step,
+            "seed": self.seed,
             "n_train": len(table.y_train),
             "n_test": int((table.y_test >= 0).sum()),
             "n_features": table.X_train.shape[1],
@@ -241,6 +248,8 @@ def load_results(paths: str | Path | Iterable[str | Path]) -> pd.DataFrame:
     frames = []
     for file in files:
         df = pd.read_csv(file, dtype=DTYPES)
+        if "seed" not in df.columns:  # written before the seed column existed
+            df["seed"] = math.nan
         missing = [c for c in COLUMNS if c not in df.columns]
         unknown = [c for c in df.columns if c not in COLUMNS]
         if missing or unknown:
