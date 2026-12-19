@@ -45,6 +45,17 @@ tail -n 50 outputs/slurm/<jobid>.out                 # the end of the log
 ls $(ls -td outputs/runs/*/* | head -1)/checkpoints  # checkpoints of the newest run
 ```
 
+**W&B link.** W&B prints it into the log when training starts:
+
+```bash
+grep -i "view run" outputs/slurm/<jobid>.out   # wandb: View run ... at https://wandb.ai/...
+```
+
+Or open your project on wandb.ai (`WANDB_PROJECT` in `.env`). If there is no
+link, `grep -i wandb outputs/slurm/<jobid>.out` tells why: no `wandb` lines =
+not training yet or `logger=none`; `offline`/`disabled` = `WANDB_MODE` was set
+when you submitted; a login error = `.env` is missing or its key is wrong.
+
 Default machine: `gpu-teaching-2h`, 2 hours, 1 GPU, 8 CPUs. To change it, put
 `sbatch` flags **before** the script name:
 
