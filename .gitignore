@@ -32,6 +32,7 @@ checkpoints/
 outputs/
 # MS2 training runs (runs/<method>/seed_<seed>)
 /runs/
+/runs_smoke/
 # W&B run files (written next to the code, offline runs included)
 wandb/
 # Per-commit checkouts made by bin/slurm-agent

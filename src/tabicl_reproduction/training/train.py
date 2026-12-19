@@ -132,6 +132,8 @@ def main(
         seed=cfg.seed,
         resumed_from=resume,
         device=str(trainer.device),
+        # The number of prior workers changes which tables a seed gives.
+        num_workers=getattr(data, "num_workers", None),
     )
     print(f"Writing checkpoints and metrics to {out_dir_path}")
 
