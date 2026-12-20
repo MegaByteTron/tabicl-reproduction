@@ -40,7 +40,7 @@ def plot_learning(benchmark: Benchmark, out: Path) -> None:
     high_loss = fig.add_subplot(grid[0, 0], sharex=loss)
     auc = fig.add_subplot(grid[:, 1], sharex=loss)
     for ax, metric, ylabel in (
-        (loss, "log_loss", r"Log-loss $\downarrow$"),
+        (loss, "log_loss", r"Log loss $\downarrow$"),
         (auc, "roc_auc", r"ROC AUC $\uparrow$"),
     ):
         for model in BASELINES:
@@ -130,24 +130,30 @@ def final_table(benchmark: Benchmark) -> list[str]:
     rows = [
         r"\begin{tabular}{@{}lccc@{}}",
         r"\toprule",
-        r"Method & Log-loss $\downarrow$ & ROC AUC $\uparrow$ & Norm. log-loss $\downarrow$ \\",
+        r"Method & Log loss $\downarrow$ & ROC AUC $\uparrow$ & Norm. log loss $\downarrow$ \\",
         r"\midrule",
     ]
     for model in (*MODELS, *BASELINES):
         cells = [METHOD_LABELS[model] if model in MODELS else model_label(model)]
         for metric in (*RAW_METRICS, NORMALIZED):
             row = scores.loc[model, metric]
-            value = f"{row['mean']:.4f}"
+            value = f"{row['mean']:.3f}"
             if row["n_seeds"]:
-                value += rf" \pm {row['sd']:.4f}"
+                value += rf" \pm {row['sd']:.3f}"
             else:
                 # Align reference means with the pre-trained means above.
-                value += r"\phantom{{}\pm 0.0000}"
+                value += r"\phantom{{}\pm 0.000}"
             cells.append(f"${value}$")
         if model == BASELINES[0]:
             rows.append(r"\midrule")
         rows.append(" & ".join(cells) + r" \\")
     return [*rows, r"\bottomrule", r"\end{tabular}"]
+
+
+def signed(x: float) -> str:
+    """x with 3 decimals and a sign; a value that rounds to zero is 0.000."""
+    text = f"{x:+.3f}"
+    return "0.000" if float(text) == 0 else text
 
 
 def paired_table(benchmark: Benchmark) -> list[str]:
@@ -163,21 +169,20 @@ def paired_table(benchmark: Benchmark) -> list[str]:
         r"\toprule",
         r"& \multicolumn{2}{c}{Target embedding} & \multicolumn{2}{c}{QASSMax} \\",
         r"\cmidrule(lr){2-3} \cmidrule(l){4-5}",
-        r"Seed & Log-loss & ROC AUC & Log-loss & ROC AUC \\",
+        r"Seed & Log loss & ROC AUC & Log loss & ROC AUC \\",
         r"\midrule",
     ]
     for seed in SEEDS:
         cells = [
-            f"${paired.loc[(seed, *column), 'mean_effect']:+.5f}$" for column in columns
+            f"${signed(paired.loc[(seed, *column), 'mean_effect'])}$"
+            for column in columns
         ]
         rows.append(" & ".join([str(seed), *cells]) + r" \\")
     rows.append(r"\midrule")
-    for label, field, fmt in (
-        ("Mean", "mean_effect", "+.5f"),
-        ("Sample SD", "sd_effect", ".5f"),
-    ):
-        cells = [f"${summary.loc[column, field]:{fmt}}$" for column in columns]
-        rows.append(" & ".join([label, *cells]) + r" \\")
+    means = [f"${signed(summary.loc[column, 'mean_effect'])}$" for column in columns]
+    sds = [f"${summary.loc[column, 'sd_effect']:.3f}$" for column in columns]
+    rows.append(" & ".join(["Mean", *means]) + r" \\")
+    rows.append(" & ".join(["Sample SD", *sds]) + r" \\")
     return [*rows, r"\bottomrule", r"\end{tabular}"]
 
 

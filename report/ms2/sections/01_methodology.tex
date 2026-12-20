@@ -1,21 +1,142 @@
 % !TEX root = ../report_template.tex
 \section{Methodology}\label{sec:methodology}
-% 2 points. The task sheet's points are guidelines, not a checklist.
 
 \subsection{Model variants}\label{sec:variants}
-% Briefly describe the model variants and how you implemented the ablated
-% components (full, no target embedding, no QASSMax).
 
-\todo{model variants}
+To repeat two ablations of TabICLv2 \citep{qu2026tabiclv2}, we train three variants of our MS1 model from scratch, shown
+in \Cref{fig:variants}.
+\begin{itemize}
+  \item \textbf{Full:} Our MS1 model with both the target-aware embedding and
+    QASSMax.
+  \item \textbf{No target embedding:} The same model without the label
+    embedding that is added to the training cells before the column
+    transformer, so the labels reach the model only in the in-context
+    transformer.
+  \item \textbf{No QASSMax:} The same model with plain softmax attention.
+    QASSMax scales each query by a learned factor that depends on the number
+    of training rows $n$ and on the query itself, which keeps attention sharp
+    as $n$ grows \citep{qu2026tabiclv2}. Like the paper, our full model uses
+    it in the in-context blocks and in the column attention over the rows.
+\end{itemize}
+
+\begin{figure}[!ht]
+  \centering
+  \begin{tikzpicture}[
+      font=\footnotesize,
+      node distance=5mm and 3.5mm,
+      box/.style={draw=black!55, rounded corners=2pt, align=center, font=\scriptsize,
+        text width=15mm, minimum height=8mm, inner sep=2pt},
+      switch/.style={draw=#1, text=#1, thick, dashed, rounded corners=2pt,
+        align=center, inner sep=2pt, font=\scriptsize},
+      arr/.style={-{Stealth[length=1.5mm]}, black!55},
+    ]
+    \node[box, text width=19mm] (x) {Table\\(train + test)};
+    \node[box, right=of x] (emb) {Cell\\embedding};
+    \node[box, right=of emb] (col) {Column\\transformer};
+    \node[box, right=of col] (row) {Row\\transformer};
+    \node[box, right=of row] (icl) {In-context\\transformer};
+    \node[box, right=of icl] (out) {Prediction\\(test rows)};
+    \foreach \a/\b in {x/emb, emb/col, col/row, row/icl, icl/out}
+      \draw[arr] (\a) -- (\b);
+
+    \node[switch=targetemb, above=5mm of emb, text width=15mm] (tae)
+      {Target\\embedding};
+    \node[align=center, left=of tae] (y) {Training\\labels $y$};
+    \draw[arr] (y) -- (tae);
+    \draw[arr, targetemb] (tae) -- node[right] {$+$} (emb);
+    \draw[arr] (y.north) -- ++(0, 2.5mm) -| node[pos=0.25, above, font=\scriptsize]
+      {label embedding (all variants)} (icl.north);
+
+    \node[switch=qassmax, below=4mm of col] (q1) {QASSMax};
+    \node[switch=qassmax, below=4mm of icl] (q2) {QASSMax};
+    \draw[qassmax, dashed] (q1) -- (col);
+    \draw[qassmax, dashed] (q2) -- (icl);
+  \end{tikzpicture}
+  \caption{Our model. Each ablation removes one of the two dashed parts, the
+    target embedding or QASSMax. In all variants, the labels still reach the
+    in-context transformer.}
+  \label{fig:variants}
+\end{figure}
+
+Each ablation is a single switch in the model. The switched-off layer is
+still created and then removed, so for the same seed the remaining weights
+start from the same values and the model trains on the same prior tables.
+This makes each seed a paired comparison. The target embedding has about
+1{,}000 parameters (less than 0.1\,\% of the model) and QASSMax about
+170{,}000 (3\,\%).
 
 \subsection{Experimental setup}\label{sec:setup}
-% Describe your experimental setup: model size, prior, number of training
-% steps, compute, evaluation data. Where and why does it differ from the paper?
 
-\todo{experimental setup}
+\Cref{tab:setup} compares our setup with the ablations of the paper. Most
+differences are a matter of scale. We train for about 30 times fewer steps,
+on 8 instead of 64 tables per step, with a smaller model and the simpler
+\nanotabicl{} prior \citep{nanotabicl}.
+
+\begin{table}[h]
+  \centering
+  \small
+  \caption{Our setup compared with the ablations of the paper (its
+    Figure~10, stage~1 settings).}
+  \label{tab:setup}
+  \begin{tabular}{@{}lll@{}}
+    \toprule
+    & Ours & Paper \\
+    \midrule
+    Model & 5.7M parameters, 4 heads & full size, 4 heads \\
+    Ablated from & full model (with QASSMax) & reference without QASSMax \\
+    Prior & \nanotabicl{} & \tabicl{} \\
+    Rows per table & 400--2{,}560, 80\,\% train & 1{,}024, 30--90\,\% train \\
+    Training steps & 10{,}000 & 280{,}000 \\
+    Tables per step & 8 & 64 \\
+    Optimizer & schedule-free AdamW & Muon, cosine schedule \\
+    Gradient clipping & 1 & 10 \\
+    Runs per variant & 5 seeds & 2 (reference only) \\
+    Benchmark datasets & 57 & 60 \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\paragraph{Compute:} Each run took about 2 hours and 3\,GB of memory on one
+A100 GPU, so the 15 runs (3 variants $\times$ 5 seeds) cost about 30 GPU
+hours in total.
+
+\paragraph{Benchmark:} As in MS1, we evaluate on \tabpfnval{}, the 57 OpenML
+datasets \citep{vanschoren2013openml} that \citet{hollmann2025tabpfn} used to
+develop TabPFNv2. The scikit-learn baselines \citep{pedregosa2011sklearn} now
+get one-hot encoded categorical features. All variants
+are compared at the same steps, every 1{,}000 steps up to the final model at
+step 10{,}000, so no checkpoint is chosen on \tabpfnval{}.
+
+\paragraph{Needle in a haystack:} We repeat the toy task of Figure~3 of the
+paper on a table with two features. The needle is a single training row of
+class 0 at the origin, and the haystack is four Gaussian clusters of classes
+1 to 4 at distance 1 from it. The 20 test rows have class 0 and lie around
+the needle, so the model can only classify them correctly if it attends to
+the needle. We grow the haystack from 512 to 15{,}000 rows in 7 nested sizes.
+As in the paper, we report test accuracy and the attention entropy of the
+test rows over the training rows, divided by $\log n$ (1 means uniform
+attention) and averaged over test rows, heads and the 4 in-context blocks.
+The paper gives no exact numbers, so we estimated the cluster spread and the
+test points from its figure. Its models were also trained on tables of
+1{,}024 rows, while ours saw up to 2{,}048 training rows, so for our models
+only the sizes from 2{,}048 on go beyond the training length.
 
 \subsection{Hyperparameters}\label{sec:hyperparameters}
-% Explain how you chose the hyperparameters. Do not simply copy values from
-% the paper, but justify each choice.
 
-\todo{hyperparameters}
+We performed no new hyperparameter tuning for MS2. All variants inherit the
+configuration of our MS1 model (\Cref{tab:setup}), and no choices were made
+on \tabpfnval{}.
+
+Model size, tables per step and total training steps were set by our compute
+budget, so that 15 runs of about 2 hours each could fit. We fix the budget
+in steps rather than wall-clock hours, so every variant receives the same
+amount of training. In MS1, the training loss dropped quickly over the first
+5{,}000 steps and only slowly afterwards, so 10{,}000 steps lie well past
+the fast phase. A learning rate of $10^{-3}$ with 200 warm-up steps trained
+stably in MS1, whereas the $4 \times 10^{-3}$ of nanoTabPFN \citep{pfefferle2025nanotabpfn}
+diverged. We use
+schedule-free AdamW so that every saved checkpoint can be evaluated directly
+as a finished model. The paper found it no better than AdamW with a cosine
+schedule, so we do not expect this choice to bias the comparison. We run
+5 seeds per variant, a number fixed by our time budget rather than by the
+results.
