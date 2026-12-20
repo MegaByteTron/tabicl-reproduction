@@ -1,0 +1,14 @@
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & Log loss $\downarrow$ & ROC AUC $\uparrow$ & Norm. log loss $\downarrow$ \\
+\midrule
+Full & $0.408 \pm 0.005$ & $0.896 \pm 0.001$ & $0.013 \pm 0.006$ \\
+No target embedding & $0.496 \pm 0.003$ & $0.882 \pm 0.003$ & $0.329 \pm 0.037$ \\
+No QASSMax & $0.438 \pm 0.008$ & $0.896 \pm 0.001$ & $0.039 \pm 0.005$ \\
+\midrule
+Logistic regression & $0.444\phantom{{}\pm 0.000}$ & $0.880\phantom{{}\pm 0.000}$ & $0.123\phantom{{}\pm 0.000}$ \\
+Gradient boosting & $0.492\phantom{{}\pm 0.000}$ & $0.883\phantom{{}\pm 0.000}$ & $0.130\phantom{{}\pm 0.000}$ \\
+Random forest & $0.562\phantom{{}\pm 0.000}$ & $0.893\phantom{{}\pm 0.000}$ & $0.201\phantom{{}\pm 0.000}$ \\
+$k$-NN & $2.039\phantom{{}\pm 0.000}$ & $0.838\phantom{{}\pm 0.000}$ & $0.918\phantom{{}\pm 0.000}$ \\
+\bottomrule
+\end{tabular}

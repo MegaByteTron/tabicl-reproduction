@@ -1,0 +1,183 @@
+% !TEX root = ../report_template.tex
+\section{Results}\label{sec:results}
+% 4 points. On tabpfn_val, at least:
+% - Metrics: log loss as the main metric (as in Figure 10 of the paper) and
+%   ROC AUC (as in Milestone 1). Compare the variants per dataset (difference
+%   in log loss and win rate). Compare all variants at the same pre-training
+%   steps, without selecting checkpoints on tabpfn_val.
+% - References: the Milestone 1 baselines as horizontal reference lines.
+%   Optionally the authors' pre-trained TabICLv2.
+
+\subsection{Target-aware embedding}\label{sec:target_embedding}
+% Evaluate both variants on tabpfn_val (at most 2,048 training rows per
+% dataset). Show the performance over the course of pre-training and on the
+% final models. How do you aggregate over datasets, and how do you compare
+% the variants (e.g. win rate, ranks, normalized metrics)?
+
+We average the two splits of each dataset and weight all 57 datasets
+equally. Log loss is the main metric, and ROC AUC uses macro one-vs-rest
+averaging for multiclass datasets, as in MS1. We also normalize the log loss
+\(L_d\) of each dataset \(d\) as \mbox{\((L_d-a_d)/(b_d-a_d)\)}, where
+\(a_d\) and \(b_d\) are the lowest and highest log loss of the four MS1
+baselines on that dataset. So 0 is as good as the best baseline and 1 as bad
+as the worst.
+
+\Cref{fig:target-learning} shows that the full model has a lower log loss and
+a higher ROC AUC than the model without target embedding at every
+checkpoint. Already at step 1{,}000, the full model's log loss (0.466) is
+lower than the ablation's at step 10{,}000 (0.496).
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=\linewidth]{benchmark_target_embedding}
+  \caption{Performance on \tabpfnval{} during pre-training. Points are the
+  mean over five seeds and bands one standard deviation. Gray lines are the
+  MS1 baselines. The log loss axis is broken to show \(k\)-NN at 2.04.}
+  \label{fig:target-learning}
+\end{figure}
+
+At step 10{,}000, the target embedding lowers the mean log loss by 18\,\%
+(0.408 against 0.496) and raises the ROC AUC from 0.882 to 0.896
+(\Cref{tab:benchmark-final}). The full model also has a lower log loss than
+the best baseline, logistic regression (0.408 against 0.444).
+
+Per dataset, we take the log loss of the ablation minus that of the full
+model. The full model wins on 42 to 51 of the 57 datasets, depending on the
+seed. Averaged over seeds, it wins on 47 datasets and loses on 10, with a
+median gain of 0.04. On 20 datasets, the winner changes between seeds.
+
+\begin{table}[!htb]
+  \centering
+  \input{tables/benchmark_final}
+  \caption{Results at step 10{,}000, with the MS1 baselines. For our models,
+  mean \(\pm\) standard deviation over five seeds.}
+  \label{tab:benchmark-final}
+\end{table}
+\FloatBarrier
+
+\subsection{Needle in a haystack}\label{sec:needle}
+% Show accuracy and attention entropy (divided by log n and averaged over the
+% heads and layers of the in-context transformer, as in Figure 3) as a
+% function of the number of irrelevant samples for both variants, and
+% visualize the decision boundaries using show.
+
+\begin{figure}[!ht]
+  \centering
+  % trim cuts off the figure's title
+  \includegraphics[width=\linewidth, trim=0 0 0 17pt, clip]{figures/needle_uncertainty.pdf}
+  \caption{Needle-in-a-haystack results at step 10{,}000. Thick lines show
+    the mean over 5 seeds, shaded bands show one standard deviation, and thin
+    lines show individual seeds. The dashed line is a 1-nearest-neighbour
+    baseline.}
+  \label{fig:needle}
+\end{figure}
+
+\Cref{fig:needle} shows the results on the needle-in-a-haystack task. With
+plain softmax, the attention entropy increases as the haystack grows on every
+seed, rising from 0.17 at 512 irrelevant rows to 0.29 at 15{,}000. This
+matches the attention fading reported in the paper. With QASSMax, the entropy
+stays almost constant (0.30 to 0.31) as the table grows. The paper shows the
+same two trends, but there both variants start at the same entropy and
+QASSMax ends lower. In our runs, QASSMax starts higher and plain softmax only
+closes the gap, from 0.12 at 512 rows to 0.03 at 15{,}000. Our entropies are
+also much lower overall than the roughly 0.63 to 0.81 we read from the
+paper's figure.
+
+Mean test accuracy stays nearly flat for both variants, remaining between
+81\,\% and 89\,\% across all haystack sizes. For reference,
+a 1-nearest-neighbour classifier reaches only 90\,\% to 95\,\%, because one
+or two test rows are closer to a haystack point than to the needle. The
+decision boundaries in \Cref{fig:needle_boundaries} show the same pattern. As
+the haystack grows from 1{,}024 to 15{,}000 rows, the needle's decision
+region shrinks for both models, but never disappears. In the paper, by
+contrast, the model without scalable softmax loses this region completely at
+15{,}000 rows.
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=0.75\linewidth]{figures/needle_boundaries.pdf}
+  \caption{Decision boundaries at step 10{,}000 (seed 42) with 1{,}024 and
+    15{,}000 irrelevant rows. The triangle marks the needle, and the hollow
+    points are the test rows.}
+  \label{fig:needle_boundaries}
+\end{figure}
+
+\subsection{Variance}\label{sec:variance}
+% Pre-training runs are noisy. Use several seeds and report the spread. Is the
+% difference between the variants larger than the noise?
+
+For each seed, we compare the full model with each
+ablation on the same 57 datasets at step 10{,}000
+(\Cref{tab:benchmark-paired}). The target embedding improves both metrics on
+all five seeds. Its gains in log loss (\(0.087\pm0.007\)) and ROC AUC
+(\(0.013\pm0.004\)) are clearly larger than their spread across seeds.
+QASSMax also lowers the log loss on every seed, but by less and with more
+spread (\(0.030\pm0.011\)). Its effect on ROC AUC is zero within the noise
+(\(0.000\pm0.001\)), with a gain on only one seed.
+
+\begin{table}[!htb]
+  \centering
+  \input{tables/benchmark_paired}
+  \caption{Gain of the full model over each ablation at step 10{,}000, per
+  seed. Positive values favor the full model.}
+  \label{tab:benchmark-paired}
+\end{table}
+
+On the needle task, the spread across seeds
+is as large as the differences in accuracy. At 15{,}000 irrelevant rows,
+QASSMax is ahead by \(1\pm13\) accuracy points, with gains on three seeds and
+losses on two. Averaged over all seven sizes, it is ahead by \(3\pm11\)
+points. One test row is worth 5 points, so these gaps amount to less than one
+test row. The entropy result is more stable. On every seed, the entropy grows
+less from 512 to 15{,}000 rows with QASSMax than with plain softmax.
+\FloatBarrier
+
+\subsection{Where the variants differ}\label{sec:examples}
+% Show examples where the variants behave differently. What goes wrong?
+
+\begin{figure}[!ht]
+  \centering
+  \includegraphics[width=\linewidth]{figures/examples.pdf}
+  \caption{Increase in log loss when each component is removed, shown per
+    dataset at step 10{,}000. Points show the mean over 5 seeds and bars show
+    the full range. Values above zero mean the component improves
+    performance.}
+  \label{fig:examples}
+\end{figure}
+
+\Cref{fig:examples} shows how much the log loss changes on each dataset when
+either component is removed. On most datasets the difference is small, but a
+few cases stand out.
+
+\subsubsection{Removing the target embedding}\label{sec:examples_target}
+
+Without the target embedding, log
+loss is worse on all 5 seeds for 35 of the 57 datasets. The largest increases occur on \dataset{cjs} ($+0.79$),
+\dataset{led24} ($+0.77$), and \dataset{JapaneseVowels} ($+0.51$), all of
+which have 2{,}048 training rows. For example, on \dataset{cjs}, the full
+model is nearly perfect (99.8\,\% accuracy, 0.02 log loss), whereas removing
+the target embedding drops accuracy to 91\,\% and raises log loss to 0.80.
+
+One dataset shows the opposite behavior. On \dataset{Midwest Survey nominal}
+(27 categorical features, 9 classes), the full model reaches a log loss of
+3.23, worse than uniform guessing ($\log 9 = 2.20$). Without the target
+embedding, log loss drops to 1.82, even though both models achieve almost the
+same accuracy (36\,\% vs.\ 37\,\%). The issue is overconfidence. The full
+model has a much higher expected calibration error (ECE, 0.43 vs.\ 0.07), meaning it is
+often confidently wrong. This happens from step 1{,}000 onward, and its cause
+remains unclear.
+
+\subsubsection{Removing QASSMax}\label{sec:examples_qassmax}
+
+Removing QASSMax causes much smaller changes
+overall. Averaged over seeds, the full model wins on 39 of the 57 datasets
+(35 to 44 per seed), with a median gain of only 0.003. The clearest effects
+are on small datasets. Across the 13 datasets
+with at most 150 training rows, log loss increases by 0.11 on average, and
+the full model is better on 10 of them, most notably on
+\dataset{breast-tissue} and \dataset{grub-damage} ($+0.25$ each). On the
+remaining 44 larger datasets, the average increase is only 0.01. Because we
+picked the 150-row cutoff after inspecting the plot, this is only an
+observation rather than a formal test. Still, it matches the
+needle-in-a-haystack results, where removing QASSMax did not hurt accuracy on
+large tables either.

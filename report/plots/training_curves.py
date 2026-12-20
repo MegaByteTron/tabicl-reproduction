@@ -3,7 +3,7 @@
     uv run python report/plots/training_curves.py <run folder> "results/*.csv"
 
 The run folder is the one holding metrics.jsonl and eval_datasets.jsonl
-(outputs/runs/<date>/<time>/). Writes report/figures/training.pdf.
+(outputs/runs/<date>/<time>/). Writes report/ms1/figures/training.pdf.
 make_figures.py makes it together with all other figures.
 """
 
@@ -14,8 +14,8 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from style import (
     COLORS,
-    FIGURES_DIR,
     INK_MUTED,
+    MS1_FIGURES,
     TEXT_WIDTH_IN,
     is_ours,
     model_color,
@@ -150,7 +150,7 @@ def main() -> None:
 
     metrics, evals = load_run(args.run_dir)
     results = load_results(args.results)
-    plot_training(metrics, evals, results, FIGURES_DIR / "training.pdf", args.smooth)
+    plot_training(metrics, evals, results, MS1_FIGURES / "training.pdf", args.smooth)
 
 
 if __name__ == "__main__":

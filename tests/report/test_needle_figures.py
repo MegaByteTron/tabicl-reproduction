@@ -105,6 +105,11 @@ def test_curves_refuse_uneven_runs(tmp_path, drop):
         plot_curves(df[~mask], tmp_path / "needle.pdf")
 
 
+def test_accuracy_axis_stays_fixed_with_the_seed_band(tmp_path):
+    fig = plot_curves(needle_results(), tmp_path / "needle.pdf", seed_sd=True)
+    assert fig.axes[0].get_ylim() == pytest.approx((-0.03, 1.03))
+
+
 def test_curves_refuse_two_needle_datasets(tmp_path):
     df = needle_results()
     df.loc[df["seed"] == 43, "dataset_seed"] = 1

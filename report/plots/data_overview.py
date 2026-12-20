@@ -1,9 +1,9 @@
 """Section 2 figures: example tables, and the shapes of all evaluation tables.
 
-    uv run python -m tabicl_reproduction.explore   # writes report/data_stats.csv
+    uv run python -m tabicl_reproduction.explore   # writes report/ms1/data_stats.csv
     uv run python report/plots/data_overview.py
 
-Writes report/figures/example_tables.pdf (show() on 3 prior and 3 OpenML
+Writes report/ms1/figures/example_tables.pdf (show() on 3 prior and 3 OpenML
 tables) and table_shapes.pdf (training rows, features and classes of the
 prior tables vs. the OpenML tables).
 """
@@ -18,9 +18,9 @@ import numpy as np
 import pandas as pd
 from matplotlib.typing import RcKeyType
 from style import (
-    FIGURES_DIR,
     INK,
     INK_MUTED,
+    MS1_FIGURES,
     RC_PARAMS,
     TEXT_WIDTH_IN,
     save,
@@ -32,7 +32,7 @@ from tabicl_reproduction.data.loader import default_data_dir
 from tabicl_reproduction.prior_val import PRIOR_SETTINGS
 from tabicl_reproduction.viz import show
 
-STATS = Path(__file__).resolve().parents[1] / "data_stats.csv"
+STATS = Path(__file__).resolve().parents[1] / "ms1" / "data_stats.csv"
 # The first saved prior tables, so they are not hand-picked, and small, well
 # known OpenML tables with 3, 2 and 6 classes.
 N_PRIOR_EXAMPLES = 3
@@ -161,7 +161,7 @@ def plot_shapes(stats: pd.DataFrame, outfile: Path):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Make the Section 2 figures.")
     parser.add_argument("--stats", type=Path, default=STATS, help="explore.py output")
-    parser.add_argument("--out", type=Path, default=FIGURES_DIR)
+    parser.add_argument("--out", type=Path, default=MS1_FIGURES)
     args = parser.parse_args()
 
     tables, titles = example_tables()

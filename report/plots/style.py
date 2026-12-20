@@ -2,7 +2,7 @@
 
 Colors come from the repo's colorblind-checked palette. Figures are sized
 to the report's text width, so fonts appear in the PDF at the size set here
-(no scaling), and saved as vector PDFs into report/figures/.
+(no scaling), and saved as vector PDFs into report/ms<N>/figures/.
 """
 
 import logging
@@ -14,7 +14,10 @@ from matplotlib.typing import RcKeyType
 
 from tabicl_reproduction.viz.style import CLASS_COLORS, INK, INK_MUTED
 
-FIGURES_DIR = Path(__file__).resolve().parent.parent / "figures"
+# One folder per milestone report.
+REPORT_DIR = Path(__file__).resolve().parent.parent
+MS1_FIGURES = REPORT_DIR / "ms1" / "figures"
+MS2_FIGURES = REPORT_DIR / "ms2" / "figures"
 
 # \linewidth of the report in inches (print \the\linewidth in LaTeX to check).
 TEXT_WIDTH_IN = 5.3

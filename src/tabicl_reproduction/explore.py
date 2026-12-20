@@ -7,7 +7,7 @@ From the repo root:
 
 Uses the same tables as the baselines and our model (tabpfn_val with 2 splits,
 then the 1,600 saved prior tables). Writes one row per table and split to
-report/data_stats.csv and prints how many tables have each problem.
+report/ms1/data_stats.csv and prints how many tables have each problem.
 """
 
 import argparse
@@ -129,11 +129,11 @@ def main() -> None:
     parser.add_argument(
         "--out",
         type=Path,
-        help="default: report/data_stats.csv (results_test/ with --limit)",
+        help="default: report/ms1/data_stats.csv (results_test/ with --limit)",
     )
     args = parser.parse_args()
     # Not in results/: every CSV there must be a results file.
-    folder = "report" if args.limit is None else "results_test"
+    folder = "report/ms1" if args.limit is None else "results_test"
     out = args.out or Path(folder) / "data_stats.csv"
 
     df = collect(args.limit)

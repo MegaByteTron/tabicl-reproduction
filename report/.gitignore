@@ -8,5 +8,5 @@
 *.fls
 *.fdb_latexmk
 *.synctex.gz
-# The built report only; figures/*.pdf are tracked
-/*.pdf
+# The built reports only; figures/*.pdf are tracked
+/ms*/*.pdf
