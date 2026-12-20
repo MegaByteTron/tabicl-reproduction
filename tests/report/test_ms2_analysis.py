@@ -231,6 +231,24 @@ def test_invalid_needle_panel(tmp_path, column, value, message):
         ms2.validate([], [], [path], seeds=(43,))
 
 
+def test_needle_entropy_may_round_just_above_one(tmp_path):
+    rows = needle_rows()
+    rows[0]["attention_entropy"] = 1.0000001
+    path = write_csv(tmp_path / "needle.csv", rows, ms2.NEEDLE_COLUMNS)
+    ms2.validate([], [], [path], seeds=(43,))
+    rows[0]["attention_entropy"] = 1.01
+    write_csv(path, rows, ms2.NEEDLE_COLUMNS)
+    with pytest.raises(ms2.InvalidInput, match="invalid needle attention_entropy"):
+        ms2.validate([], [], [path], seeds=(43,))
+
+
+def test_blank_line_in_a_score_file_is_not_malformed(tmp_path):
+    path = score_file(tmp_path)
+    with path.open("a") as stream:
+        stream.write("\n")
+    ms2.validate([path], [], [], seeds=(43,))
+
+
 def test_needle_panel_complete_only_with_both_methods_and_unique_keys(tmp_path):
     rows = needle_rows()
     path = write_csv(tmp_path / "needle.csv", rows, ms2.NEEDLE_COLUMNS)

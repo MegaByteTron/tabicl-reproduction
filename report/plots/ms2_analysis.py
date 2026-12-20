@@ -113,7 +113,7 @@ def csv_header(path: Path, columns: tuple[str, ...], optional=()) -> set[str]:
             ):
                 raise InvalidInput(f"{path}: unexpected CSV header: {header}")
             for row in reader:
-                if len(row) != len(header):
+                if row and len(row) != len(header):
                     raise InvalidInput(
                         f"{path}:{reader.line_num}: malformed CSV record"
                     )
@@ -338,7 +338,9 @@ def read_needle(inputs: list[Path], seeds: tuple[int, ...]):
                 raise InvalidInput(f"{path}: invalid needle n_train for {key}")
             for column in ("accuracy", "attention_entropy"):
                 value = row[column]
-                if not isinstance(value, (int, float)) or not 0 <= value <= 1:
+                # float32 entropy over near-uniform attention can end just above 1.
+                top = 1 + 1e-6 if column == "attention_entropy" else 1
+                if not isinstance(value, (int, float)) or not 0 <= value <= top:
                     raise InvalidInput(f"{path}: invalid needle {column} for {key}")
             correct = row["accuracy"] * N_TEST
             if not math.isclose(correct, round(correct), abs_tol=1e-9, rel_tol=0):
