@@ -6,22 +6,55 @@
 % Do your results agree with the paper? If not, what could be the reasons
 % (scale, budget, implementation, noise)?
 
-\paragraph{Target embedding:} The direction of the log loss effect agrees with
-Figure~10 of the paper. There, the target embedding is removed from a
-reference without QASSMax, while we keep QASSMax in both variants. The paper
-does not say how it normalizes the log loss, so we can compare only the
-direction of the effect, not its size.
+For the target embedding, our results agree with Figure~10 of the paper.
+Removing it raises the log loss on all five seeds, the largest effect we
+measure, even though the paper removes it from a reference without QASSMax
+and we keep QASSMax in both variants.
 
-\todo{rest of the agreement with the paper}
+The paper finds comparable gains for QASSMax and the target embedding. For
+us, QASSMax gives only a third of the gain (0.030 against 0.087 log loss),
+mostly on small datasets, and does not change the ROC AUC. On the needle
+task, it keeps the entropy stable but does not sharpen the attention.
+
+The paper does not define its min-max normalized log loss. Ours uses the best
+and worst MS1 baseline per dataset. The worst is \(k\)-NN on 47 of the 57
+datasets, with a very high log loss, so our normalized values cannot be
+compared with the paper's, and we rely on the raw log loss.
+
+Most differences can come from scale. We train for 30 times fewer steps with
+a smaller model, and on at most 2{,}048 training rows, too few for QASSMax to
+have much to fix. Noise explains less, since both effects are positive on
+every seed.
 
 \subsection{Cost}\label{sec:cost}
 % How expensive are the experiments? How would you expect the results to
 % change with a larger budget?
 
-\todo{cost and larger budget}
+Our 15 runs cost about 30 A100 GPU hours (\Cref{sec:setup}) and, run in
+parallel, finished in about 12 hours. Stage 1 of the paper alone takes about
+20 H100 GPU-days per model, or about 40 A100 GPU-days by the paper's own
+conversion, about 30 times our whole study.
+
+With a larger budget, we expect the target embedding to stay clearly useful.
+Its gain shrank from 0.15 at step 1{,}000 to 0.09 at step 7{,}000 and then
+stayed flat. By contrast, the gain from QASSMax stayed around 0.03 from step 2{,}000
+onward. Because QASSMax is designed for large \(n\), we expect its benefit to
+grow mainly when models are trained on tables with more than 2{,}048 training
+rows.
 
 \subsection{Conclusion}\label{sec:conclusion}
 % Draw a conclusion: which components are worth their cost at small scale,
 % and why?
 
-\todo{conclusion}
+At our small scale, the target embedding is clearly worth its cost. For only
+about 1{,}000 extra parameters (less than 0.1\,\%), it lowers the log loss by
+18\,\%, and it does so on all seeds and on 47 of the 57 datasets. In fact,
+after only 1{,}000 steps the full model is already better than the ablation
+after 10{,}000. QASSMax, in contrast, adds 3\,\% of the parameters but gives
+only a small, though consistent, gain in log loss, mostly on small datasets
+and without any change in ROC AUC. It is therefore cheap and does no harm,
+but its main purpose, keeping attention sharp on long tables, does not show
+at our scale. Since plain softmax does not fail on the needle task either, we
+cannot confirm that QASSMax prevents attention fading. Finally, one problem
+remains open. On \dataset{Midwest Survey nominal}, the target embedding makes
+the model confidently wrong, and we have not found out why.
