@@ -1,0 +1,36 @@
+% !TEX root = ../report_template.tex
+\section{Results}\label{sec:results}
+% 4 points. On tabpfn_val, at least:
+% - Metrics: log loss as the main metric (as in Figure 10 of the paper) and
+%   ROC AUC (as in Milestone 1). Compare the variants per dataset (difference
+%   in log loss and win rate). Compare all variants at the same pre-training
+%   steps, without selecting checkpoints on tabpfn_val.
+% - References: the Milestone 1 baselines as horizontal reference lines.
+%   Optionally the authors' pre-trained TabICLv2.
+
+\subsection{Target-aware embedding}\label{sec:target_embedding}
+% Evaluate both variants on tabpfn_val (at most 2,048 training rows per
+% dataset). Show the performance over the course of pre-training and on the
+% final models. How do you aggregate over datasets, and how do you compare
+% the variants (e.g. win rate, ranks, normalized metrics)?
+
+\todo{target-aware embedding results}
+
+\subsection{Needle in a haystack}\label{sec:needle}
+% Show accuracy and attention entropy (divided by log n and averaged over the
+% heads and layers of the in-context transformer, as in Figure 3) as a
+% function of the number of irrelevant samples for both variants, and
+% visualize the decision boundaries using show.
+
+\todo{needle results}
+
+\subsection{Variance}\label{sec:variance}
+% Pre-training runs are noisy. Use several seeds and report the spread. Is the
+% difference between the variants larger than the noise?
+
+\todo{variance across seeds}
+
+\subsection{Where the variants differ}\label{sec:examples}
+% Show examples where the variants behave differently. What goes wrong?
+
+\todo{examples}

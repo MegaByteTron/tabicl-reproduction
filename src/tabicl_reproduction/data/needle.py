@@ -102,7 +102,7 @@ def main() -> None:
 
     parser = argparse.ArgumentParser(description="Plot the 1K and 15K needle tables.")
     parser.add_argument(
-        "--out", type=Path, default=Path("report/figures/needle_data.pdf")
+        "--out", type=Path, default=Path("report/ms2/figures/needle_data.pdf")
     )
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()

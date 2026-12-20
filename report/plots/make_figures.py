@@ -4,8 +4,8 @@
     uv run python report/plots/make_figures.py <run folder> --results "results/*.csv"
 
 The run folder holds metrics.jsonl, eval_datasets.jsonl, .hydra/ and the
-weights (outputs/runs/<date>/<time>/). Writes PDFs into report/figures/
-(or --out) and the results table into report/tables/. The confusion matrices predict a few OpenML tables again, which
+weights (outputs/runs/<date>/<time>/). Writes PDFs into report/ms1/figures/
+(or --out) and the results table into report/ms1/tables/. The confusion matrices predict a few OpenML tables again, which
 takes a few seconds on the CPU.
 """
 
@@ -24,7 +24,7 @@ from comparison import (
 )
 from confusion import ConfusionCase, plot_confusion_matrices
 from hydra_zen import instantiate, load_from_yaml
-from style import FIGURES_DIR, is_ours, model_order
+from style import MS1_FIGURES, is_ours, model_order
 from tables import results_table
 from training_curves import load_run, plot_training
 
@@ -87,7 +87,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="training run folder")
     parser.add_argument("--results", nargs="+", default=["results/*.csv"])
-    parser.add_argument("--out", type=Path, default=FIGURES_DIR)
+    parser.add_argument("--out", type=Path, default=MS1_FIGURES)
     args = parser.parse_args()
     out: Path = args.out
 

@@ -3,7 +3,7 @@
     uv run python report/plots/needle.py results/needle.csv --runs <run dir> ...
 
 results/needle.csv comes from `python -m tabicl_reproduction.needle_eval`.
-Writes report/figures/needle.pdf (accuracy and attention entropy against the
+Writes report/ms2/figures/needle.pdf (accuracy and attention entropy against the
 number of irrelevant samples) and, with --runs (one run per method, same
 training seed), needle_boundaries.pdf: the decision boundaries of each method at
 1K and 15K negatives.
@@ -19,8 +19,8 @@ from matplotlib.typing import RcKeyType
 from sklearn.neighbors import KNeighborsClassifier
 from style import (
     COLORS,
-    FIGURES_DIR,
     INK_MUTED,
+    MS2_FIGURES,
     RC_PARAMS,
     TEXT_WIDTH_IN,
     save,
@@ -187,7 +187,7 @@ def main() -> None:
         "--weights", default="model", help="weights file of --runs at that step"
     )
     parser.add_argument("--device", default="cpu")
-    parser.add_argument("--out", type=Path, default=FIGURES_DIR)
+    parser.add_argument("--out", type=Path, default=MS2_FIGURES)
     args = parser.parse_args()
 
     df = pd.read_csv(args.csv)
