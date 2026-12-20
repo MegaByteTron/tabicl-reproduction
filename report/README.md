@@ -83,6 +83,18 @@ uv run python report/plots/needle.py results/needle.csv \
 | `needle` | accuracy and attention entropy against the number of irrelevant samples |
 | `needle_boundaries` | decision boundaries of both methods at 1K and 15K negatives |
 
+The datasets where the variants differ most, from the folder of score CSVs
+(`<method>_seed<seed>_step<step>.csv`); `--show` prints the scores of each
+method on those datasets:
+
+```bash
+uv run python report/plots/ms2_examples.py results/ms2_scoring --show 42532
+```
+
+| Figure | Shows |
+|---|---|
+| `examples` | log loss increase without each component, per dataset, against the number of training rows |
+
 ### Milestone 1 (into `ms1/figures/`)
 
 One command makes all of them from the training run and the results CSVs
