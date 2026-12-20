@@ -224,7 +224,12 @@ def read_benchmark(scoring, baselines, seeds):
     metadata: dict[TableKey, tuple] = {}
     scores, references = [], []
     score_files, baseline_files = {}, {}
-    for path in csv_paths(scoring, scoring=True):
+    paths = csv_paths(scoring, scoring=True)
+    finished = {path.resolve() for path in paths if path.suffix == ".csv"}
+    for path in paths:
+        # A leftover .partial next to its finished CSV is from an earlier attempt.
+        if path.suffix == ".partial" and path.with_suffix("").resolve() in finished:
+            continue
         identity = score_identity(path, seeds)
         method, seed, step = identity
         if identity in score_files:

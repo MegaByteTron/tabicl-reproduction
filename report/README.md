@@ -105,7 +105,7 @@ directories and the flat scorer layout, including when corrected baselines and
 scoring CSVs share a directory.
 
 ```bash
-artifacts=/Users/venenoq/Projects/tabicl-ms2-artifacts
+artifacts=/path/to/ms2-artifacts  # holds results/ms2_scoring/ and runs/
 reports=$(mktemp -d)
 uv run python report/plots/ms2_analysis.py --mode exploratory \
   --scoring "$artifacts/results/ms2_scoring" \
@@ -144,7 +144,7 @@ corrected baseline losses to fix its minimum and maximum. The transform is
 Values may fall outside `[0, 1]`. A zero baseline range leaves the normalized
 value undefined and must be reported with the normalized denominator. This
 formula is pending final approval and has no verified equivalence to Figure 10.
-Phase 2 does not compute normalized values or other statistics.
+The validator itself computes no normalized values or other statistics.
 
 ## MS2 analysis and report generation
 
@@ -154,7 +154,7 @@ LaTeX tables, coverage report and provenance manifest from the current real
 artifacts. Omit the output directory from version control.
 
 ```bash
-artifacts=/Users/venenoq/Projects/tabicl-ms2-artifacts
+artifacts=/path/to/ms2-artifacts  # holds results/ms2_scoring/ and runs/
 reports=$(mktemp -d)
 MPLBACKEND=Agg uv run python report/plots/ms2_report.py --mode exploratory \
   --scoring "$artifacts/results/ms2_scoring" --baselines results/ms2_tabpfn \

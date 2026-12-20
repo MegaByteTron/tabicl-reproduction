@@ -159,6 +159,15 @@ def test_partial_is_distinct_from_missing_rows_and_missing_run(tmp_path):
     assert not benchmark["complete"]
 
 
+def test_finished_csv_wins_over_a_leftover_partial(tmp_path):
+    score_file(tmp_path)
+    (tmp_path / "full_seed43_step1000.csv.partial").write_text("unfinished,record")
+    result = ms2.validate([tmp_path], [], [], seeds=(43,))
+    checkpoint = result.manifest["benchmark"]["runs"][0]["checkpoints"][1000]
+    assert checkpoint["status"] == "complete"
+    assert checkpoint["path"].endswith("full_seed43_step1000.csv")
+
+
 def test_cohort_is_matched_across_all_steps_and_legacy_baselines_load(tmp_path):
     # Scoring and references can share the existing flat directory.
     baseline_files(tmp_path)

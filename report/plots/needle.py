@@ -137,8 +137,7 @@ def plot_curves(
         lw=0.8,
         label="1-NN",
     )
-    if not seed_sd:
-        axes[0].set_ylim(-0.03, 1.03)
+    axes[0].set_ylim(-0.03, 1.03)
     axes[0].legend()
     if title:
         fig.suptitle(title, fontsize=9)
