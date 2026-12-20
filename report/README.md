@@ -96,3 +96,128 @@ Checklist (from the course's report guidelines):
 - Axis labels with units, a legend when there is more than one line.
 - Same axis limits for figures that are compared.
 - Readable colors (the shared palette is colorblind-safe), vector PDF.
+
+## MS2 input validation
+
+Run this from the repository root with its Python environment. Pass the raw
+files or their directories explicitly. The validator reads nested scoring
+directories and the flat scorer layout, including when corrected baselines and
+scoring CSVs share a directory.
+
+```bash
+artifacts=/Users/venenoq/Projects/tabicl-ms2-artifacts
+reports=$(mktemp -d)
+uv run python report/plots/ms2_analysis.py --mode exploratory \
+  --scoring "$artifacts/results/ms2_scoring" \
+  --baselines results/ms2_tabpfn --training "$artifacts/runs" \
+  --out "$reports/exploratory"
+```
+
+Add `--needle /path/to/needle.csv` when #37 exports the real final-step results.
+With no needle inputs, the report records the panel as absent. The reports are
+`coverage.txt` and `provenance.json`. The output directory must be new and
+outside any raw input directory.
+
+The default report covers both experiments. Use `--experiment benchmark` or
+`--experiment needle` to gate only the selected experiment. Exploratory mode
+returns 0 for valid partial coverage. Final mode returns 1 for missing required
+coverage and still writes diagnostics. Invalid inputs return 2 in either mode.
+Missing keys, missing checkpoint files, and unfinished `.csv.partial` files
+appear separately. Partial files contribute no rows. Rows marked skipped or
+with undefined metrics require a separate, approved exclusion policy before
+they can enter this analysis.
+
+The default cohort is seeds 42–46. Use `--seeds` to explicitly select another
+cohort and supply only artifacts from that cohort. The pilot eligibility of
+seed 42 still requires team confirmation. The benchmark gate checks all
+three methods, ten exact checkpoints and every dataset × split key, plus the
+four corrected baseline files. A seed enters a paired benchmark comparison
+only when both methods cover its entire checkpoint grid. The needle gate
+checks both methods, dataset seed 0, step 10000 and all seven context sizes.
+Provenance gaps are recorded separately from coverage. Available checkpoint
+metadata and hashes are read without model inference.
+
+Raw log-loss is the primary outcome. The proposed exploratory normalization
+first averages the two splits for each dataset, then uses that dataset's four
+corrected baseline losses to fix its minimum and maximum. The transform is
+`(loss - minimum) / (maximum - minimum)` for both model and reference scores.
+Values may fall outside `[0, 1]`. A zero baseline range leaves the normalized
+value undefined and must be reported with the normalized denominator. This
+formula is pending final approval and has no verified equivalence to Figure 10.
+Phase 2 does not compute normalized values or other statistics.
+
+## MS2 analysis and report generation
+
+Use the same inputs as the validator and select the experiment whose outputs
+you want. This command regenerates the exploratory benchmark PDFs, CSVs,
+LaTeX tables, coverage report and provenance manifest from the current real
+artifacts. Omit the output directory from version control.
+
+```bash
+artifacts=/Users/venenoq/Projects/tabicl-ms2-artifacts
+reports=$(mktemp -d)
+MPLBACKEND=Agg uv run python report/plots/ms2_report.py --mode exploratory \
+  --scoring "$artifacts/results/ms2_scoring" --baselines results/ms2_tabpfn \
+  --training "$artifacts/runs" --out "$reports/exploratory"
+```
+
+Append `--needle /path/to/needle.csv` when the canonical #37 output is available.
+Use `--mode final --experiment benchmark` or `--mode final --experiment needle`
+for independent final gates. With `--experiment both`, an incomplete gate
+returns 1 and withholds that experiment's figures and tables. A complete
+experiment can still generate its outputs. Final benchmark figures and tables
+default to raw metrics. Supply
+`--approve-normalization corrected-baseline-minmax` only after the team
+approves that specific transform for final use. The CSV and tables report the
+dataset denominator, and `normalization_ranges.csv` records ineligible
+datasets and their reasons. Exploratory raw curves can still use the full
+matched model panel when a classical reference lacks coverage. An incomplete
+classical reference is omitted from the raw reference lines. The LaTeX fragments use `booktabs` and
+`longtable`. A dash denotes an unavailable value.
+
+Average the two split scores within each dataset. Weight datasets equally
+within a run. At every checkpoint in a contrast, use the same cohort of seeds
+for which both methods have the full checkpoint grid. Across-seed SD uses
+`ddof=1` and is unavailable for one seed. Report seed-level win rates with all
+matched datasets, including ties, in the denominator. Round signed differences
+to 12 decimal places only for win, tie and loss classification and the rank
+test. Effects and means retain their unrounded values in the CSVs.
+For raw log-loss the effect is ablation minus full. For ROC AUC it is full
+minus ablation. The sign counts in `seed_effect_summary` refer to the
+direction of the seed-level mean effects. The sign counts in
+`dataset_effects` refer to the effects across seeds separately for each
+dataset. A reversal requires a positive and a negative effect.
+
+The primary two-sided signed-rank analysis uses only raw log-loss at exactly
+step 10000 for full versus no target embedding. The paired split differences
+are averaged within each dataset and then across the matched seeds. This gives
+one observation per OpenML dataset. SciPy ranks the rounded absolute
+differences with average ranks for ties, drops zero differences under
+`zero_method="wilcox"`, and uses a reproducible permutation calculation with
+up to 99,999 sign permutations and RNG seed 42. The all-zero case is listed
+as statistic 0 and p-value 1 by convention. The test assumes independent
+dataset differences with a distribution symmetric about zero under the null.
+Common dataset origins can limit that assumption. The result is conditional on
+the selected seed cohort and evaluation panel. Exploratory and single-seed
+tests cannot establish statistical significance across pretraining seeds.
+
+Suggested captions for the generated figures
+
+- **Benchmark learning curves.** Split-averaged, equal-dataset-weight scores by
+  checkpoint for the labeled matched cohorts. Bands show sample SD across
+  seeds where defined. Dashed styles identify the corrected classical
+  references. The raw log-loss panel includes the k-NN reference. The
+  normalized panel uses the fixed corrected-baseline ranges when enabled.
+- **Primary checkpoint comparison.** Raw benchmark results at step 10000.
+  Open circles show individual seeds. Diamonds and bars show means and sample
+  SD where defined. The middle panels show paired mean effects for each seed.
+  The right panels show empirical cumulative distributions over the
+  seed-averaged dataset effects. Positive effects favor the full model.
+  The secondary no-QASSMax comparison appears in the learning curves and tables.
+- **Needle uncertainty.** Accuracy and normalized attention entropy at step
+  10000 on the fixed dataset-seed-0 panel. Thin traces show individual
+  pretraining seeds. Thick curves and bands show means and sample SD where
+  defined. The dashed accuracy curve is the existing 1-NN reference. Needle
+  effects use full minus no-QASSMax. Higher entropy means more diffuse
+  attention. The uncertainty report reuses #37's evaluation rows and leaves
+  the decision-boundary figures to #37.

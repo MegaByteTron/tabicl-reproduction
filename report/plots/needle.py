@@ -76,7 +76,14 @@ def nearest_neighbor_accuracy(sizes, dataset_seed: int) -> list[float]:
     return accuracy
 
 
-def plot_curves(df: pd.DataFrame, outfile: Path, step: int | None = None) -> plt.Figure:
+def plot_curves(
+    df: pd.DataFrame,
+    outfile: Path,
+    step: int | None = None,
+    *,
+    seed_sd: bool = False,
+    title: str | None = None,
+) -> plt.Figure:
     """Accuracy and entropy against n_negative at one step (default: the last
     one): a thin line per training seed and a thick mean line."""
     step = final_step(df, step)
@@ -102,10 +109,17 @@ def plot_curves(df: pd.DataFrame, outfile: Path, step: int | None = None) -> plt
             for _, run in rows.groupby("seed"):
                 run = run.sort_values("n_negative")
                 ax.plot(run["n_negative"], run[column], color=color, lw=0.6, alpha=0.4)
-            mean = rows.groupby("n_negative")[column].mean()
+            grouped = rows.groupby("n_negative")[column]
+            mean = grouped.mean()
             ax.plot(
                 mean.index, mean, color=color, marker="o", ms=3, label=METHODS[method]
             )
+            if seed_sd:
+                sd = grouped.std(ddof=1)
+                if sd.notna().any():
+                    ax.fill_between(
+                        mean.index, mean - sd, mean + sd, color=color, alpha=0.15
+                    )
         ax.set_xscale("log")
         ticks = [sizes[0]]
         for n in sizes[1:]:
@@ -123,8 +137,11 @@ def plot_curves(df: pd.DataFrame, outfile: Path, step: int | None = None) -> plt
         lw=0.8,
         label="1-NN",
     )
-    axes[0].set_ylim(-0.03, 1.03)
+    if not seed_sd:
+        axes[0].set_ylim(-0.03, 1.03)
     axes[0].legend()
+    if title:
+        fig.suptitle(title, fontsize=9)
     fig.tight_layout()
     save(fig, outfile)
     return fig
