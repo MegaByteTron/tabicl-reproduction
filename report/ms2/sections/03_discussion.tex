@@ -6,32 +6,35 @@
 % Do your results agree with the paper? If not, what could be the reasons
 % (scale, budget, implementation, noise)?
 
-The target embedding improves log loss in both studies. We keep QASSMax in
-both variants of this comparison, whereas the reference in Figure~10 of the
-paper leaves it out. The paper finds comparable gains for the two components.
-In our runs, the gain from QASSMax is smaller and most apparent on small
-datasets. We rely on raw log loss because the paper leaves its min-max
-normalization unspecified and ours is often driven by the high loss of
+For the target embedding, our results agree with Figure~10 of the paper.
+Removing it raises the log loss on all five seeds, although we remove it
+from a model with QASSMax and the paper from one without (\Cref{tab:setup}). The paper finds comparable gains for the two components, but for
+us QASSMax gives only a third of the gain (0.030 against 0.087 log loss),
+mostly on small datasets, and does not change the ROC AUC. Since log loss
+depends on how confident the predictions are while ROC AUC only measures
+their ranking, this suggests that QASSMax mainly improves calibration at our
+scale. We rely on the raw log loss, because the paper does not define its
+min-max normalization and ours is dominated by the very high loss of
 \(k\)-NN (\Cref{sec:target_embedding}).
 
-On the needle task, we reproduce the slower growth of normalized attention
-entropy with QASSMax. Its mean normalized entropy is still higher than with
-plain softmax at every size. Entropy measures concentration regardless of
-which rows receive the weight. Even concentrated attention can fall on
-haystack rows, so stable entropy alone gives little basis for expecting
-better accuracy. Our plain-softmax accuracy stayed nearly flat and the
-needle's decision region persisted in \Cref{fig:needle_boundaries}, whereas
-the paper reports a drop in accuracy and a collapse of that region.
+On the needle task, we reproduce the slower growth of the normalized
+attention entropy with QASSMax, although its entropy stays higher than with
+plain softmax at every size. However, entropy only measures how concentrated
+the attention is, not which rows receive it, so a stable entropy alone is no
+reason to expect better accuracy. Indeed, our plain-softmax accuracy stays
+nearly flat and the needle's decision region persists
+(\Cref{fig:needle_boundaries}), whereas the paper reports a drop in accuracy
+and a collapse of that region. Since these results rest on a single dataset
+with 20 fixed test points, a few borderline points can strongly change the
+accuracy curves, and how they vary across newly generated haystacks remains
+open.
 
-With only 20 fixed test points shared across sizes, a few borderline points
-can strongly affect the accuracy curves. The spread across pre-training
-seeds measures variation between models on this dataset. How the results
-vary across independently generated haystacks and test points remains open.
-
-Besides model size and training budget, the setups differ in the prior,
-optimizer and training table lengths (\Cref{tab:setup}). We also estimated
-the needle dataset from the paper's figure. Our experiments cannot isolate
-which of these differences account for the discrepancies.
+Part of the differences can come from scale, since we train for 30 times
+fewer steps with a smaller model.
+However, the setups also differ in the prior, the optimizer and the table
+sizes (\Cref{tab:setup}), and we estimated the needle data from the paper's
+figure, so we cannot tell which of these differences cause the gaps. Noise explains less, since both effects are positive on
+every seed.
 
 \subsection{Cost}\label{sec:cost}
 % How expensive are the experiments? How would you expect the results to
@@ -41,25 +44,30 @@ Each run took about 2 hours and 3\,GB of memory on one A100 GPU, so the 15
 runs (3 variants $\times$ 5 seeds) cost about 30 GPU hours and, run in
 parallel, finished in about 12 hours. Stage 1 of the paper alone takes about
 20 H100 GPU-days per model, or about 40 A100 GPU-days by the paper's own
-conversion, about 30 times our whole study. The target embedding's advantage
-at every checkpoint suggests it may persist with more training steps.
-QASSMax aims to keep attention sharp as tables grow, so we hypothesize
-that training on longer tables would increase its benefit.
+conversion, about 30 times our whole study.
 
-We would first evaluate the existing checkpoints on independently generated
-needle datasets and measure the attention weight on the needle alongside
-accuracy. A paired comparison at different maximum training table lengths,
-with model size and training steps fixed, would then test how that limit
-affects the benefit of QASSMax.
+With a larger budget, we expect the target embedding to stay clearly useful,
+since its gain shrank from 0.15 at step 1{,}000 to 0.09 at step 7{,}000 and
+then stayed flat. By contrast, the gain from QASSMax stayed around 0.03 from
+step 2{,}000 onward. Because QASSMax is designed to keep attention sharp as
+tables grow, we expect its benefit to grow mainly when models are trained on
+tables with more than 2{,}048 training rows. As next steps, we would first evaluate our checkpoints on newly generated
+needle datasets and measure the attention weight on the needle alongside the
+accuracy. A paired comparison at different maximum table sizes, with model
+size and training steps fixed, would then test how this limit affects the
+benefit of QASSMax.
 
 \subsection{Conclusion}\label{sec:conclusion}
 % Draw a conclusion: which components are worth their cost at small scale,
 % and why?
 
-At our scale, the target embedding is well worth the extra parameters
-(less than 0.1\,\% of the full model). It lowered mean benchmark log loss
-by about 18\,\% and improved log loss and ROC AUC on all five pre-training seeds.
-We would keep QASSMax (about 3\,\% of the full model's parameters) for its
-smaller but consistent log loss gain. ROC AUC changed little. Despite slower
-growth in normalized entropy, the benefit for needle accuracy remains
-unclear. We have not quantified either component's runtime overhead.
+At our small scale, the target embedding is clearly worth its cost. For only
+about 1{,}000 extra parameters (less than 0.1\,\%), it lowers the mean log
+loss by 18\,\%, improves both log loss and ROC AUC on all five seeds, and
+lowers the log loss on 47 of the 57 datasets. QASSMax, in contrast, adds
+3\,\% of the parameters for a smaller but consistent gain in log loss with
+almost no change in ROC AUC, so it is cheap, does no harm, and we would keep
+it, although its benefit for needle accuracy remains unclear at our scale.
+Finally, one
+problem remains open. On \dataset{Midwest Survey nominal}, the target
+embedding makes the model confidently wrong, and we have not found out why.
