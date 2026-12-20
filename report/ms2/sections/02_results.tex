@@ -14,7 +14,73 @@
 % final models. How do you aggregate over datasets, and how do you compare
 % the variants (e.g. win rate, ranks, normalized metrics)?
 
-\todo{target-aware embedding results}
+We compare the full model with an ablation that removes the early label
+embedding from the column stage. Both variants retain QASSMax and the
+in-context label embedding. For each pre-training seed (42--46), we compare
+the variants every 1{,}000 steps up to the fixed endpoint of 10{,}000 steps.
+We use \tabpfnval{} only for evaluation, without selecting checkpoints on it.
+The evaluation covers 57 OpenML datasets with two splits per dataset and at
+most 2{,}048 training rows per split. We average the two split scores within
+each dataset, then weight datasets equally within each run. Raw log-loss is
+the primary metric. ROC AUC uses macro one-vs-rest averaging for multiclass
+datasets, as in Milestone~1.
+
+We normalize split-averaged log-loss \(L_d\) as
+\mbox{\((L_d-a_d)/(b_d-a_d)\)}. Here \(a_d\) and \(b_d\) are the minimum
+and maximum split-averaged losses of the four corrected Milestone~1
+baselines on dataset \(d\). These bounds are fixed across variants, seeds
+and steps. We retain values outside \([0,1]\) and omit zero-range datasets
+only from the normalized mean. All 57 datasets have positive ranges.
+
+\Cref{fig:target-learning} shows lower mean log-loss and higher mean ROC AUC
+with target-aware embedding at every observed checkpoint. At the first
+checkpoint the full model already has lower mean log-loss (0.466) than
+the ablation at 10{,}000 steps (0.496). These curves measure progress
+per update. Wall-clock efficiency requires separate timing data.
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=\linewidth]{benchmark_target_embedding}
+  \caption{Performance at matched pre-training steps on \tabpfnval{}.
+  Points show means across five seeds and bands show one sample standard
+  deviation on either side. Gray patterned lines show the corrected
+  Milestone~1 baselines. The log-loss axis has a break to show the
+  \(k\)-NN reference at 2.039 while resolving the other curves.}
+  \label{fig:target-learning}
+\end{figure}
+
+At step 10{,}000, target-aware embedding reduces mean log-loss by 17.6\%
+and raises mean ROC AUC from 0.8824 to 0.8959 (\cref{tab:benchmark-final}).
+The full model also beats the strongest corrected baseline on log-loss,
+logistic regression (0.4084 versus 0.4438).
+
+For each dataset and seed, we measure the loss reduction as the ablation's
+log-loss minus the full model's. The full model wins
+on 42--51 of 57 datasets per seed (73.7--89.5\%, with zero ties).
+After averaging the differences over seeds within each dataset, the full
+model wins on 47 datasets (82.5\%) and loses on 10. The median reduction
+is 0.0384. These counts describe the dataset panel for the five observed
+seeds. On 20 datasets the winning variant changes with the seed.
+
+\begin{table}[!htb]
+  \centering
+  \input{tables/benchmark_final}
+  \caption{Final benchmark performance at step 10{,}000 and corrected
+  Milestone~1 references. Pre-trained models show mean \(\pm\) sample
+  standard deviation across five seeds. Every column uses the same
+  57 datasets.}
+  \label{tab:benchmark-final}
+\end{table}
+\FloatBarrier
+
+The direction of the log-loss effect agrees with Figure~10 of
+\citet{qu2026tabiclv2}. Their reference for the target-embedding ablation
+disables QASSMax. Our comparison keeps it active in both variants, uses
+a narrower and shallower model (embedding width 96 and 2/2/4
+column/row/in-context blocks), and runs for 10{,}000 steps versus 280{,}000.
+Their figure reports 60 validation datasets, whereas our panel contains
+57. The paper leaves the loss normalization unspecified, so the comparison
+is qualitative.
 
 \subsection{Needle in a haystack}\label{sec:needle}
 % Show accuracy and attention entropy (divided by log n and averaged over the
@@ -28,7 +94,79 @@
 % Pre-training runs are noisy. Use several seeds and report the spread. Is the
 % difference between the variants larger than the noise?
 
-\todo{variance across seeds}
+\paragraph{Benchmark.}
+We assess run-to-run variation across five independent pre-training seeds.
+For each seed we compare the full model with each ablation on the same
+57 datasets at step 10{,}000. We report the mean and sample SD of these
+paired differences (\cref{tab:benchmark-paired}).
+
+Target-aware embedding improves both metrics in all five pairs. The
+log-loss reduction (\(0.0873\pm0.0075\)) and ROC AUC gain
+(\(0.01344\pm0.00365\)) each exceed both the SD of the paired differences
+and the within-variant SDs in \cref{tab:benchmark-final}. QASSMax also
+reduces log-loss in every pair, with a smaller and more variable gain
+(\(0.0297\pm0.0111\)). Its ROC AUC gain occurs in only one seed, and
+the mean difference (\(-0.00005\)) is small relative to its SD (0.00064).
+Lower log-loss alone cannot establish better calibration.
+
+\begin{table}[!htb]
+  \centering
+  \input{tables/benchmark_paired}
+  \caption{Paired benchmark effects at step 10{,}000.
+  Positive values favor the full model. Effects are ablation minus full
+  for log-loss and full minus ablation for ROC AUC.}
+  \label{tab:benchmark-paired}
+\end{table}
+
+\paragraph{Needle in a haystack.}
+At step 10{,}000 we vary the number of irrelevant rows from 512 to
+15{,}000 (\cref{sec:needle,fig:needle-variance}). All seven sizes share
+one geometry (dataset seed 0), with nested distractor sets, one anchor
+and the same 20 test points. They give repeated measurements within
+each run. One correct prediction accounts for five percentage points
+of accuracy. Between the two endpoints, mean accuracy falls from
+\(89\pm9\%\) to \(82\pm11\%\) with QASSMax and from \(86\pm11\%\) to
+\(81\pm8\%\) with plain softmax (mean \(\pm\) SD in percentage points).
+At 15{,}000 the paired advantage is \(1.0\pm12.9\) percentage points,
+with three gains and two losses. Averaging the seven sizes within each
+seed gives a paired advantage of \(2.6\pm10.6\) points. Both
+estimates are small relative to seed variation.
+
+\begin{figure}[!htb]
+  \centering
+  \includegraphics[width=\linewidth]{needle}
+  \caption{Needle accuracy and normalized attention entropy at step
+  10{,}000 (dataset seed 0, log-scaled size axis). Thin lines show
+  individual seeds, markers the five-seed means and dashes the \mbox{1-NN}
+  baseline.}
+  \label{fig:needle-variance}
+\end{figure}
+
+We compute attention entropy over the \(n\) training keys, divide by
+\(\log n\), and average over test queries, heads and in-context layers.
+Mean normalized entropy is higher with QASSMax at all seven sizes,
+but grows less between the endpoints. With QASSMax it rises by 0.015
+(from \(0.298\pm0.055\) to \(0.313\pm0.031\)). With plain softmax it
+rises by 0.113 (from \(0.174\pm0.014\) to \(0.287\pm0.035\)).
+Growth is smaller with QASSMax in every seed (paired reduction
+\(0.098\pm0.067\)). The normalized entropy difference (QASSMax minus
+plain softmax) shrinks from \(0.124\pm0.064\) to \(0.026\pm0.025\)
+and is negative for one seed at 15{,}000 distractors.
+
+The accuracy advantage remains inconclusive on this geometry. Entropy
+measures concentration without identifying the attended row. Figure~3 of
+\citet{qu2026tabiclv2} reports 100\% accuracy and low normalized entropy
+with QASSMax. We sample 20 fixed test points around the anchor, whereas
+the paper describes using the 20 nearest to it.
+
+\paragraph{Provenance.}
+All 15 runs used matching configurations apart from seeds and ablation
+switches, and logs show 10{,}000 steps with zero skipped updates.
+We verified checkpoint metadata for seeds 43 and 45. For 42, 44 and 46
+only configurations and logs were available. Dataset IDs, split keys
+and dimensions match across scores. Exact row identity, scoring commands
+and the link from each evaluation to its checkpoint remain unverified.
+\FloatBarrier
 
 \subsection{Where the variants differ}\label{sec:examples}
 % Show examples where the variants behave differently. What goes wrong?
