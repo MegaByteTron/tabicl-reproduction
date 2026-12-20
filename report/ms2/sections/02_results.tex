@@ -84,9 +84,7 @@ also much lower overall than the roughly 0.63 to 0.81 we read from the
 paper's figure.
 
 Test accuracy stays nearly flat for both variants, remaining between 81\,\%
-and 89\,\% across all haystack sizes. The difference between the two models
-is at most 6 percentage points, which is smaller than the variation across
-seeds. For reference,
+and 89\,\% across all haystack sizes. For reference,
 a 1-nearest-neighbour classifier reaches only 90\,\% to 95\,\%, because one
 or two test rows are closer to a haystack point than to the needle. The
 decision boundaries in \Cref{fig:needle_boundaries} show the same pattern. As
@@ -94,10 +92,6 @@ the haystack grows from 1{,}024 to 15{,}000 rows, the needle's decision
 region shrinks for both models, but never disappears. In the paper, by
 contrast, the model without scalable softmax loses this region completely at
 15{,}000 rows.
-
-In short, we reproduce the rising attention entropy of plain softmax, but we
-do not see its drop in accuracy, and QASSMax does not produce sharper
-attention than plain softmax in our runs.
 
 \begin{figure}[!ht]
   \centering
@@ -154,7 +148,9 @@ less from 512 to 15{,}000 rows with QASSMax than with plain softmax.
 either component is removed. On most datasets the difference is small, but a
 few cases stand out.
 
-\paragraph{Removing the target embedding:} Without the target embedding, log
+\subsubsection{Removing the target embedding}\label{sec:examples_target}
+
+Without the target embedding, log
 loss is worse on all 5 seeds for 35 of the 57 datasets. The largest increases occur on \dataset{cjs} ($+0.79$),
 \dataset{led24} ($+0.78$), and \dataset{JapaneseVowels} ($+0.51$), all of
 which have 2{,}048 training rows. For example, on \dataset{cjs}, the full
@@ -170,7 +166,9 @@ model has a much higher calibration error (0.43 vs.\ 0.07), meaning it is
 often confidently wrong. This happens from step 1{,}000 onward, and its cause
 remains unclear.
 
-\paragraph{Removing QASSMax:} Removing QASSMax causes much smaller changes
+\subsubsection{Removing QASSMax}\label{sec:examples_qassmax}
+
+Removing QASSMax causes much smaller changes
 overall, with the clearest effects on small datasets. Across the 13 datasets
 with at most 150 training rows, log loss increases by 0.11 on average, and
 the full model is better on 10 of them, most notably on

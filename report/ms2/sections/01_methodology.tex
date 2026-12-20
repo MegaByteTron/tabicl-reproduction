@@ -67,10 +67,8 @@ This makes each seed a paired comparison. The target embedding has about
 
 \subsection{Experimental setup}\label{sec:setup}
 
-\Cref{tab:setup} compares our setup with the ablations of the paper. Most
-differences are a matter of scale. We train for about 30 times fewer steps,
-on 8 instead of 64 tables per step, with a smaller model and the simpler
-\nanotabicl{} prior \citep{nanotabicl}.
+\Cref{tab:setup} compares our setup, which uses the simpler \nanotabicl{}
+prior \citep{nanotabicl}, with the ablations of the paper.
 
 \begin{table}[h]
   \centering
@@ -96,10 +94,6 @@ on 8 instead of 64 tables per step, with a smaller model and the simpler
   \end{tabular}
 \end{table}
 
-\paragraph{Compute:} Each run took about 2 hours and 3\,GB of memory on one
-A100 GPU, so the 15 runs (3 variants $\times$ 5 seeds) cost about 30 GPU
-hours in total.
-
 \paragraph{Benchmark:} As in MS1, we evaluate on \tabpfnval{}, the 57 OpenML
 datasets \citep{vanschoren2013openml} that \citet{hollmann2025tabpfn} used to
 develop TabPFNv2. The scikit-learn baselines \citep{pedregosa2011sklearn} now
@@ -124,8 +118,7 @@ only the sizes from 2{,}048 on go beyond the training length.
 \subsection{Hyperparameters}\label{sec:hyperparameters}
 
 We performed no new hyperparameter tuning for MS2. All variants inherit the
-configuration of our MS1 model (\Cref{tab:setup}), and no choices were made
-on \tabpfnval{}.
+configuration of our MS1 model (\Cref{tab:setup}).
 
 Model size, tables per step and total training steps were set by our compute
 budget, so that 15 runs of about 2 hours each could fit. We fix the budget
