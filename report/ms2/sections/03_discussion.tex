@@ -13,8 +13,11 @@ and we keep QASSMax in both variants.
 
 The paper finds comparable gains for QASSMax and the target embedding. For
 us, QASSMax gives only a third of the gain (0.030 against 0.087 log loss),
-mostly on small datasets, and does not change the ROC AUC. On the needle
-task, it keeps the entropy stable but does not sharpen the attention.
+mostly on small datasets, and does not change the ROC AUC. Since log loss
+depends on how confident the predictions are while ROC AUC only measures
+their ranking, this suggests that QASSMax mainly improves calibration at our
+scale. On the needle task, it keeps the entropy stable but does not sharpen
+the attention.
 
 The paper does not define its min-max normalized log loss. In our
 normalization (\Cref{sec:target_embedding}), the worst baseline is \(k\)-NN
@@ -53,7 +56,8 @@ about 1{,}000 extra parameters (less than 0.1\,\%), it lowers the log loss by
 only a small, though consistent, gain in log loss, mostly on small datasets
 and without any change in ROC AUC. It is therefore cheap and does no harm,
 but its main purpose, keeping attention sharp on long tables, does not show
-at our scale. Since plain softmax does not fail on the needle task either, we
-cannot confirm that QASSMax prevents attention fading. Finally, one problem
+at our scale. On the needle task, QASSMax does stop the entropy from rising,
+but since plain softmax does not lose the needle either, we cannot confirm
+that it prevents the drop in accuracy. Finally, one problem
 remains open. On \dataset{Midwest Survey nominal}, the target embedding makes
 the model confidently wrong, and we have not found out why.

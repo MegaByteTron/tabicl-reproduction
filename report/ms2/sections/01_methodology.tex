@@ -80,7 +80,7 @@ prior \citep{nanotabicl}, with the ablations of the paper.
     \toprule
     & Ours & Paper \\
     \midrule
-    Model & 5.7M parameters, 4 heads & full size, 4 heads \\
+    Model & 5.7M parameters, 4 heads & full size, 4 heads in TF\textsubscript{col}, TF\textsubscript{icl} \\
     Ablated from & full model (with QASSMax) & reference without QASSMax \\
     Prior & \nanotabicl{} & \tabicl{} \\
     Rows per table & 400--2{,}560, 80\,\% train & 1{,}024, 30--90\,\% train \\
@@ -125,9 +125,13 @@ budget, so that 15 runs of about 2 hours each could fit. We fix the budget
 in steps rather than wall-clock hours, so every variant receives the same
 amount of training. In MS1, the training loss dropped quickly over the first
 5{,}000 steps and only slowly afterwards, so 10{,}000 steps lie well past
-the fast phase. A learning rate of $10^{-3}$ with 200 warm-up steps trained
-stably in MS1, whereas the $4 \times 10^{-3}$ of nanoTabPFN \citep{pfefferle2025nanotabpfn}
-diverged. We use
+the fast phase. The table sizes follow stage 2 of the paper (from 400 rows,
+log-uniform, 80\,\% for training), but we stop at 2{,}560 rows, which gives
+2{,}048 training rows, the most any \tabpfnval{} dataset has. A learning rate
+of $10^{-3}$ with 200 warm-up steps trained stably in MS1, whereas the
+$4 \times 10^{-3}$ of nanoTabPFN \citep{pfefferle2025nanotabpfn} diverged.
+We keep its gradient clipping at 1, since our training loop builds on it.
+We use
 schedule-free AdamW so that every saved checkpoint can be evaluated directly
 as a finished model. The paper found it no better than AdamW with a cosine
 schedule, so we do not expect this choice to bias the comparison. We run

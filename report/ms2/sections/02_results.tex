@@ -83,8 +83,8 @@ closes the gap, from 0.12 at 512 rows to 0.03 at 15{,}000. Our entropies are
 also much lower overall than the roughly 0.63 to 0.81 we read from the
 paper's figure.
 
-Test accuracy stays nearly flat for both variants, remaining between 81\,\%
-and 89\,\% across all haystack sizes. For reference,
+Mean test accuracy stays nearly flat for both variants, remaining between
+81\,\% and 89\,\% across all haystack sizes. For reference,
 a 1-nearest-neighbour classifier reaches only 90\,\% to 95\,\%, because one
 or two test rows are closer to a haystack point than to the needle. The
 decision boundaries in \Cref{fig:needle_boundaries} show the same pattern. As
@@ -130,6 +130,7 @@ losses on two. Averaged over all seven sizes, it is ahead by \(3\pm11\)
 points. One test row is worth 5 points, so these gaps amount to less than one
 test row. The entropy result is more stable. On every seed, the entropy grows
 less from 512 to 15{,}000 rows with QASSMax than with plain softmax.
+\FloatBarrier
 
 \subsection{Where the variants differ}\label{sec:examples}
 % Show examples where the variants behave differently. What goes wrong?
@@ -152,7 +153,7 @@ few cases stand out.
 
 Without the target embedding, log
 loss is worse on all 5 seeds for 35 of the 57 datasets. The largest increases occur on \dataset{cjs} ($+0.79$),
-\dataset{led24} ($+0.78$), and \dataset{JapaneseVowels} ($+0.51$), all of
+\dataset{led24} ($+0.77$), and \dataset{JapaneseVowels} ($+0.51$), all of
 which have 2{,}048 training rows. For example, on \dataset{cjs}, the full
 model is nearly perfect (99.8\,\% accuracy, 0.02 log loss), whereas removing
 the target embedding drops accuracy to 91\,\% and raises log loss to 0.80.
@@ -162,14 +163,16 @@ One dataset shows the opposite behavior. On \dataset{Midwest Survey nominal}
 3.23, worse than uniform guessing ($\log 9 = 2.20$). Without the target
 embedding, log loss drops to 1.82, even though both models achieve almost the
 same accuracy (36\,\% vs.\ 37\,\%). The issue is overconfidence. The full
-model has a much higher calibration error (0.43 vs.\ 0.07), meaning it is
+model has a much higher expected calibration error (ECE, 0.43 vs.\ 0.07), meaning it is
 often confidently wrong. This happens from step 1{,}000 onward, and its cause
 remains unclear.
 
 \subsubsection{Removing QASSMax}\label{sec:examples_qassmax}
 
 Removing QASSMax causes much smaller changes
-overall, with the clearest effects on small datasets. Across the 13 datasets
+overall. Averaged over seeds, the full model wins on 39 of the 57 datasets
+(35 to 44 per seed), with a median gain of only 0.003. The clearest effects
+are on small datasets. Across the 13 datasets
 with at most 150 training rows, log loss increases by 0.11 on average, and
 the full model is better on 10 of them, most notably on
 \dataset{breast-tissue} and \dataset{grub-damage} ($+0.25$ each). On the
